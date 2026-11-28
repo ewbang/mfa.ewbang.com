@@ -1,0 +1,12 @@
+# 本地工具产物（截图预览、备份样式、记忆文件）
+.workbuddy/
+
+# 编辑器 / 系统
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 依赖与日志（本项目无需构建，占位以防误提交）
+node_modules/
+*.log

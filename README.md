@@ -1,0 +1,129 @@
+# 多因素身份验证 MFA 在线工具
+
+一个纯前端、零后端的 TOTP 验证码生成器。粘贴 Base32 密钥、`otpauth://` 链接，或直接上传 / 粘贴二维码截图，即可在本机浏览器里算出动态验证码，密钥全程不出本地。
+
+在线使用：<https://mfa.ewbang.com/>
+
+---
+
+## 为什么用它
+
+- **不用装 App**：临时在陌生电脑上登录、或被锁在账号外时，打开网页就能取码。
+- **密钥不上传**：所有计算基于浏览器 WebCrypto 完成，没有服务器接口，没有账号体系，也没有任何埋点。
+- **与主流验证器互通**：标准 RFC 6238 TOTP，兼容 Google Authenticator、Microsoft Authenticator、1Password、Bitwarden、Aegis 等。
+- **支持迁移**：内置 JSON 备份的导入 / 导出，换设备不会丢密钥。
+
+## 功能
+
+| 能力 | 说明 |
+| --- | --- |
+| 三种输入方式 | Base32 密钥、`otpauth://totp/...` 链接、二维码图片（上传或 `Ctrl` + `V` 粘贴截图） |
+| 参数自动识别 | 从 otpauth 链接解析 `issuer` / `label` / `period` / `digits` / `algorithm`，缺失时回落 30 秒 / 6 位 / SHA-1 |
+| 算法与位数 | HMAC-SHA-1、SHA-256、SHA-512；6 位或 8 位验证码；周期 1–600 秒 |
+| 实时倒计时 | 50px 环形进度 + 末 5 秒警示色，避免用即将过期的码 |
+| 本机账号列表 | 本地记住多个账号，支持行内复制、重命名（铅笔）、删除、行内独立倒计时 |
+| 一键复制 | 主面板复制按钮，以及列表每一行的复制图标（仅该图标闪现对勾反馈） |
+| 备份与恢复 | 导出 JSON / CSV、复制 otpauth 链接、导入 JSON（合并或覆盖，自动去重并跳过非法记录） |
+| 隐私开关 | 「记住这台设备」可随时关掉，关掉后密钥不写入 localStorage |
+| 可访问性 | 键盘可达、`aria-live` 播报验证码、焦点管理、`prefers-reduced-motion` 降级 |
+
+## 三步拿到验证码
+
+1. 在「密钥或二维码」里粘贴 Base32 密钥或 otpauth 链接；也可以点「上传二维码图片」，或直接 `Ctrl` + `V` 粘贴截图。
+2. 右侧「动态验证码」立刻显示 6 位（或 8 位）验证码，圆环走完即自动刷新。
+3. 点「复制验证码」粘贴到目标网站即可。常用账号会存进「已记住的账号」，下次点一下就行。
+
+## 支持的输入格式
+
+```text
+# 1. 纯密钥（Base32，空格和连字符会被忽略，大小写不敏感）
+JBSWY3DPEHPK3PXP
+
+# 2. otpauth 链接
+otpauth://totp/GitHub:dev@example.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub&period=30&digits=6&algorithm=SHA1
+
+# 3. 二维码图片：包含上述 otpauth 链接的 PNG / JPG / WebP 截图
+```
+
+## 数据与隐私
+
+- 验证码由 `crypto.subtle` 在本机计算，页面**没有任何上传接口**，抓包可以看到只有静态资源与 jsQR 的 CDN 请求。
+- 记住的账号存在 `localStorage` 的 `mfaTotpAccounts` 键下；解析失败时原文会备份到 `mfaTotpAccounts__backup` 并提示，不会静默清空。
+- 点击「清空全部本地记录」会二次确认，确认后彻底移除。
+- 页面本身不加载第三方统计脚本；二维码解码库 jsQR 走 jsDelivr CDN（`defer` 异步加载，不阻塞首屏）。
+
+> 安全提示：公共电脑上用完请清空记录并关闭「记住这台设备」。验证码等同于密码的第二半，不要截图外发。
+
+## 导出与导入
+
+导出菜单提供四种操作：
+
+- **JSON**：`mfa-secrets-YYYYMMDD-HHmm.json`，含 `name` / `issuer` / `label` / `secret` / `algorithm` / `digits` / `period` / `otpauth`。
+- **CSV**：便于导入表格或密码管理器。
+- **复制 otpauth 链接**：把所有账号拼成多行链接，可直接粘进其他验证器批量导入。
+- **导入备份**：读取 JSON（顶层数组或 `{ accounts: [...] }` 均可），弹窗里可选「合并」或「覆盖」，并展示新增 / 重复 / 无效条数。
+
+导入时会做去重（`issuer|label|secret`）与校验：非法 Base32、缺失密钥的记录会被跳过而不是写坏数据。
+
+## 技术实现
+
+- **TOTP（RFC 6238）**：8 字节大端时间计数器 → `crypto.subtle.importKey('raw', key, {name:'HMAC', hash})` → `sign` → 动态截断（RFC 4226）→ 取模补零。
+- **Base32 解码**：手写实现，无第三方依赖，兼容小写与空格分隔。
+- **二维码**：`jsQR` 解码 `canvas` 像素；上传与全局粘贴共用同一解码路径。
+- **无构建、无框架**：原生 HTML + CSS + ES5 风格 JS，`defer` 引入，双击 `index.html` 即可运行。
+- **样式**：CSS 变量设计令牌、Grid 双栏工作区、`clamp()` 流式字号、`sticky` 顶栏、`scroll-margin-top` 锚点、`:has()` 与 `prefers-reduced-motion` 渐进增强。
+
+## 目录结构
+
+```text
+mfa.ewbang.com/
+├── index.html              # 页面结构 + SEO / Open Graph / JSON-LD
+├── favicon.svg             # 盾牌对勾图标
+├── robots.txt
+├── sitemap.xml
+├── README.md
+└── static/
+    ├── css/style.css       # 全部样式（设计令牌、布局、响应式、动效）
+    ├── js/app.js           # TOTP、二维码、存储、导入导出、交互
+    └── img/og-mfa.png      # 1200×630 分享图
+```
+
+## 本地运行
+
+不需要 Node、不需要构建，任选一种：
+
+```bash
+# 方式一：直接打开
+open index.html          # macOS
+start index.html         # Windows
+
+# 方式二：起一个静态服务（推荐，剪贴板与字体行为更接近线上）
+python -m http.server 8080
+# 然后访问 http://localhost:8080
+```
+
+## 部署
+
+纯静态站点，把整个目录丢到任意静态托管即可（Nginx、对象存储、Cloudflare Pages、Vercel、GitHub Pages 等）。若要启用 `crypto.subtle`，请确保通过 **HTTPS 或 localhost** 访问——非安全上下文下浏览器会禁用 WebCrypto。
+
+## 浏览器支持
+
+Chrome / Edge / Firefox / Safari 的最近两个大版本。依赖 `crypto.subtle`（需安全上下文）、`localStorage`、`IntersectionObserver`；jsQR 加载失败只影响二维码识别，手动粘贴密钥仍可正常使用。
+
+## 常见问题
+
+**验证码和手机 App 不一致？**
+先确认系统时间准确（TOTP 依赖时钟，误差超过 30 秒就会错位），再检查链接里的 `period` / `digits` / `algorithm` 是否被正确识别。
+
+**密钥会被上传吗？**
+不会。页面没有后端，验证码在浏览器内存中计算；唯一的外部请求是 CDN 上的 jsQR 库和页面自身资源。
+
+**换电脑怎么迁移？**
+旧设备导出 JSON，新设备用「导入备份」选合并即可。
+
+**能当密码管理器用吗？**
+不能。它只保存 TOTP 密钥，且以明文存在 `localStorage`，定位是临时/轻量取码工具，不适合存放高价值长期凭据。
+
+## 许可
+
+页面代码可自由参考与修改；「ewbang」名称与品牌视觉除外。
