@@ -29,6 +29,7 @@
     --accent: #17664e;
     --accent-deep: #0f4f3b;
     --accent-soft: #e8f2ec;
+    --accent-line: #bcd6c9;
 
     --danger: #b03a2e;
     --danger-soft: #fbeceb;
@@ -257,6 +258,35 @@ svg {
 .top-nav a.is-active {
     color: var(--ink);
     font-weight: 600;
+}
+
+/* 顶栏 GitHub 入口：与文字导航区分成独立胶囊 */
+.top-nav .nav-github {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: 2px;
+    padding: 5px 11px 5px 9px;
+    border: 1px solid var(--rule);
+    border-radius: 999px;
+    background: #fff;
+    color: var(--ink-3);
+    font-size: 12px;
+    line-height: 1;
+    white-space: nowrap;
+    transition: color .18s var(--ease), border-color .18s var(--ease), background .18s var(--ease);
+}
+
+.top-nav .nav-github svg {
+    width: 14px;
+    height: 14px;
+    flex: none;
+}
+
+.top-nav .nav-github:hover {
+    color: var(--accent);
+    border-color: var(--accent-line);
+    background: var(--accent-soft);
 }
 
 /* ==========================================================
@@ -2046,6 +2076,16 @@ body.modal-open {
         font-size: 12px;
     }
 
+    /* 窄屏只留图标，给品牌文字腾空间 */
+    .top-nav .nav-github {
+        padding: 6px;
+        margin-left: 0;
+    }
+
+    .top-nav .nav-github span {
+        display: none;
+    }
+
     .hero {
         padding: 30px 0 24px;
         gap: 18px;
@@ -2144,8 +2184,16 @@ body.modal-open {
 }
 
 @media (max-width: 420px) {
+    .topbar {
+        gap: 10px;
+    }
+
     .brand {
         font-size: 12px;
+    }
+
+    .top-nav {
+        gap: 8px;
     }
 
     .top-nav a {
@@ -2175,6 +2223,13 @@ body.modal-open {
 @media (max-width: 560px) {
     .saved-actions {
         opacity: 1;
+    }
+}
+
+/* 375px 以下：顶栏放不下三段内容，锚点收进页脚，优先保住品牌全名与 GitHub 入口 */
+@media (max-width: 380px) {
+    .top-nav>a:not(.nav-github) {
+        display: none;
     }
 }
 
