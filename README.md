@@ -124,6 +124,10 @@ Chrome / Edge / Firefox / Safari 的最近两个大版本。依赖 `crypto.subtl
 **能当密码管理器用吗？**
 不能。它只保存 TOTP 密钥，且以明文存在 `localStorage`，定位是临时/轻量取码工具，不适合存放高价值长期凭据。
 
+## 反馈
+
+发现 bug、想加功能，或对隐私说明有疑问，都可以到 [GitHub Issues](https://github.com/ewbang/mfa.ewbang.com/issues) 提，站点页脚也放了同名入口。反馈时建议附上浏览器与系统版本；**请勿贴出真实密钥或验证码**，需要复现请用 `JBSWY3DPEHPK3PXP` 这类测试密钥。
+
 ## 许可
 
 页面代码可自由参考与修改；「ewbang」名称与品牌视觉除外。
