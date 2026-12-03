@@ -6,14 +6,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>多因素身份验证 MFA - 在线 TOTP 验证码生成器</title>
     <meta name="description" content="免费在线 MFA / TOTP 验证码生成器：粘贴 Base32 密钥、otpauth 链接或上传二维码，即刻生成 6 位动态验证码，浏览器本地计算、密钥不上传。">
-    <meta name="keywords" content="多因素身份验证,MFA,TOTP,验证码生成器,二次验证码,2FA验证码,otpauth,身份验证器,动态口令,谷歌验证器">
+    <meta name="keywords" content="多因素身份验证,MFA,TOTP,验证码生成器,二次验证码,2FA验证码,otpauth,chatGPT身份验证器,动态口令,谷歌验证器">
     <meta name="author" content="ewbang">
     <meta name="robots" content="index, follow, max-image-preview:large">
     <link rel="canonical" href="https://mfa.ewbang.com/">
-    <meta name="theme-color" content="#f7f5ef">
+    <meta name="theme-color" content="#f3f7f5">
     <link rel="icon" type="image/svg+xml" href="./favicon.svg">
     <link rel="apple-touch-icon" href="./favicon.svg">
-    <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 
     <meta property="og:type" content="website">
     <meta property="og:site_name" content="多因素身份验证 MFA 在线工具">
@@ -21,7 +20,7 @@
     <meta property="og:title" content="多因素身份验证 MFA - 在线 TOTP 验证码生成器">
     <meta property="og:description" content="粘贴 Base32 密钥、otpauth 链接或上传二维码，即刻生成 6 位动态验证码，浏览器本地计算、密钥不上传。">
     <meta property="og:url" content="https://mfa.ewbang.com/">
-    <meta property="og:image" content="https://mfa.ewbang.com/static/img/og-mfa.png">
+    <meta property="og:image" content="https://mfa.ewbang.com/static/img/og-mfa.png?v=20261203">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
     <meta property="og:image:alt" content="多因素身份验证 MFA 在线 TOTP 验证码生成器">
@@ -29,11 +28,10 @@
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="多因素身份验证 MFA - 在线 TOTP 验证码生成器">
     <meta name="twitter:description" content="粘贴 Base32 密钥、otpauth 链接或上传二维码，即刻生成 6 位动态验证码。">
-    <meta name="twitter:image" content="https://mfa.ewbang.com/static/img/og-mfa.png">
+    <meta name="twitter:image" content="https://mfa.ewbang.com/static/img/og-mfa.png?v=20261203">
 
     <link rel="stylesheet" href="./static/css/style.css">
-    <!-- 二维码解码库按需加载：defer 不阻塞首屏渲染 -->
-    <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js" defer></script>
+    <!-- 二维码解码库不在首屏加载：首次上传/粘贴二维码时再按需引入（带 SRI） -->
     <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -197,7 +195,7 @@
                         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <polyline points="20 6 9 17 4 12" />
                     </svg>
-                    浏览器内计算，网络请求 0 次
+                    验证码计算不联网
                 </li>
                 <li>
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"
@@ -267,7 +265,7 @@
                         <input type="file" id="fileInput" accept="image/*" hidden>
                         <span class="tool-hint">或按 <kbd>Ctrl</kbd><kbd>V</kbd> 直接粘贴二维码截图</span>
 
-                        <label class="switch-wrap">
+                        <label class="switch-wrap" title="关闭后，新解析的密钥不会写入本机；已保存的账号不受影响">
                             <input type="checkbox" id="saveHistory" checked>
                             <span class="switch-track"></span>
                             <span class="switch-label">记住这台设备</span>
@@ -622,7 +620,54 @@
         </div>
     </div>
 
-    <div class="toast-container" id="toast-container"></div>
+    <div class="modal-backdrop" id="deleteModal" hidden>
+        <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="deleteTitle"
+            aria-describedby="deleteDesc deleteBody">
+            <div class="modal-head">
+                <span class="modal-ico danger">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                        stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="3 6 5 6 21 6" />
+                        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                    </svg>
+                </span>
+                <div class="modal-copy">
+                    <h3 class="modal-title" id="deleteTitle">删除这个账号？</h3>
+                    <p class="modal-desc delete-target" id="deleteDesc"></p>
+                </div>
+                <button class="modal-close" id="deleteClose" type="button" aria-label="关闭">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"
+                        stroke-linecap="round" stroke-linejoin="round">
+                        <line x1="18" y1="6" x2="6" y2="18" />
+                        <line x1="6" y1="6" x2="18" y2="18" />
+                    </svg>
+                </button>
+            </div>
+
+            <div class="clear-body">
+                <p id="deleteBody">删除后本机将不再保留该密钥，且无法撤销。若这是唯一副本，建议先导出备份。</p>
+            </div>
+
+            <div class="clear-actions">
+                <button class="clear-backup" id="deleteBackup" type="button">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                        stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                        <polyline points="7 10 12 15 17 10" />
+                        <line x1="12" y1="15" x2="12" y2="3" />
+                    </svg>
+                    先导出 JSON 备份
+                </button>
+            </div>
+
+            <div class="modal-foot">
+                <button class="btn-ghost" id="deleteCancel" type="button">取消</button>
+                <button class="btn-danger" id="deleteConfirm" type="button">删除</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="toast-container" id="toast-container" role="status" aria-live="polite"></div>
 
     <div class="modal-backdrop" id="clearModal" hidden>
         <div class="modal" role="alertdialog" aria-modal="true" aria-labelledby="clearTitle"

@@ -6,12 +6,14 @@
 // 常量与状态
 // ============================================
 var STORAGE_KEY = 'mfaTotpAccounts';
+var REMEMBER_KEY = 'mfaTotpRememberDevice';
 var current = null;           // 当前解析出的认证信息
 var savedAccounts = [];       // 本地记住的账号
 var lastCode = '';            // 上一次渲染的验证码，避免无谓重绘
 var copyTimer = null;
 var editingIndex = -1;        // 正在重命名的账号下标
 var justPasted = false;       // 刚刚粘贴过：粘贴内容是完整的，可立即保存
+var deleteState = null;       // 待确认删除的账号 { account, trigger }
 
 var DEFAULT_PARAMS = { period: 30, digits: 6, algorithm: 'SHA-1' };
 
@@ -48,16 +50,19 @@ function el(id) {
 var B32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
 function base32Decode(input) {
-    var clean = input.toUpperCase().replace(/[^A-Z2-7]/g, '');
+    // 只忽略 RFC 4648 允许的空白分隔、连字符和填充符，其他字符必须报错，
+    // 否则把 0/O 之类的输入静默删掉会生成一个错误的密钥。
+    var clean = input.toUpperCase().replace(/[\s\-=]/g, '');
     if (!clean) throw new Error('密钥不能为空');
+    if (/[^A-Z2-7]/.test(clean)) throw new Error('密钥包含非法字符（仅支持 A-Z 和 2-7）');
 
     var bits = '';
     for (var i = 0; i < clean.length; i++) {
         var idx = B32_ALPHABET.indexOf(clean[i]);
-        if (idx === -1) throw new Error('密钥包含非法字符');
         bits += idx.toString(2).padStart(5, '0');
     }
     var byteLen = Math.floor(bits.length / 8);
+    if (byteLen < 1) throw new Error('密钥太短');
     var bytes = new Uint8Array(byteLen);
     for (var b = 0; b < byteLen; b++) {
         bytes[b] = parseInt(bits.slice(b * 8, b * 8 + 8), 2);
@@ -85,6 +90,13 @@ function parseOtpauth(uri) {
 
     if (!query.secret) throw new Error('链接中缺少 secret 密钥');
 
+    var secret = String(query.secret).replace(/[\s\-=]/g, '').toUpperCase();
+    try {
+        base32Decode(secret);
+    } catch (e) {
+        throw new Error('链接中的 secret 不是合法的 Base32 密钥');
+    }
+
     var issuer = query.issuer || '';
     // label 形如 "Issuer:Account"
     if (label.indexOf(':') > -1) {
@@ -94,11 +106,11 @@ function parseOtpauth(uri) {
     }
 
     return {
-        secret: query.secret,
+        secret: secret,
         label: (label || '').trim() || '未命名账号',
         issuer: issuer.trim(),
-        period: parseInt(query.period, 10) || DEFAULT_PARAMS.period,
-        digits: parseInt(query.digits, 10) || DEFAULT_PARAMS.digits,
+        period: normalizePeriod(query.period),
+        digits: normalizeDigits(query.digits),
         algorithm: normalizeAlgorithm(query.algorithm)
     };
 }
@@ -109,7 +121,18 @@ function normalizeAlgorithm(name) {
         'SHA256': 'SHA-256', 'SHA-256': 'SHA-256',
         'SHA512': 'SHA-512', 'SHA-512': 'SHA-512'
     };
-    return map[(name || 'SHA1').toUpperCase()] || 'SHA-1';
+    return map[String(name || 'SHA1').toUpperCase()] || 'SHA-1';
+}
+
+function normalizePeriod(value) {
+    var period = parseInt(value, 10);
+    if (!period || period < 1 || period > 600) return DEFAULT_PARAMS.period;
+    return period;
+}
+
+function normalizeDigits(value) {
+    var digits = parseInt(value, 10);
+    return digits === 6 || digits === 8 ? digits : DEFAULT_PARAMS.digits;
 }
 
 function parseInput(raw) {
@@ -122,7 +145,7 @@ function parseInput(raw) {
     // 纯密钥
     base32Decode(text); // 校验合法性
     return {
-        secret: text.replace(/\s+/g, ''),
+        secret: text.replace(/[\s\-=]/g, '').toUpperCase(),
         label: '手动输入的密钥',
         issuer: '',
         period: DEFAULT_PARAMS.period,
@@ -134,20 +157,61 @@ function parseInput(raw) {
 // ============================================
 // TOTP 计算（RFC 6238，Web Crypto HMAC）
 // ============================================
+// 以账号对象为 key 缓存 CryptoKey，避免每秒重新 Base32 解码和 importKey；
+// 账号参数被原地修改时，用签名判断缓存是否仍然有效。
+var totpKeyCache = new WeakMap();
+var totpCodeCache = new WeakMap();
+
+function importTotpKey(account) {
+    var algorithm = account.algorithm || DEFAULT_PARAMS.algorithm;
+    var sig = algorithm + '|' + account.secret;
+    var cached = totpKeyCache.get(account);
+    if (cached && cached.sig === sig) return cached.promise;
+
+    if (!window.crypto || !crypto.subtle) {
+        return Promise.reject(new Error('当前环境不支持 Web Crypto，请通过 HTTPS 或 localhost 访问'));
+    }
+
+    var rawKey;
+    try {
+        rawKey = base32Decode(account.secret);
+    } catch (e) {
+        return Promise.reject(e);
+    }
+
+    var promise;
+    try {
+        promise = crypto.subtle.importKey(
+            'raw',
+            rawKey,
+            { name: 'HMAC', hash: algorithm },
+            false,
+            ['sign']
+        );
+    } catch (e) {
+        return Promise.reject(e);
+    }
+
+    totpKeyCache.set(account, { sig: sig, promise: promise });
+    return promise;
+}
+
 function totp(account, timestamp) {
-    var counter = Math.floor(timestamp / 1000 / account.period);
+    var period = normalizePeriod(account.period);
+    var digits = normalizeDigits(account.digits);
+    var algorithm = account.algorithm || DEFAULT_PARAMS.algorithm;
+    var counter = Math.floor(timestamp / 1000 / period);
+    var sig = algorithm + '|' + account.secret + '|' + counter + '|' + digits;
+
+    var cachedCode = totpCodeCache.get(account);
+    if (cachedCode && cachedCode.sig === sig) return Promise.resolve(cachedCode.code);
+
     var timeBuf = new ArrayBuffer(8);
     var view = new DataView(timeBuf);
     view.setUint32(0, Math.floor(counter / 0x100000000));
     view.setUint32(4, counter >>> 0);
 
-    return crypto.subtle.importKey(
-        'raw',
-        base32Decode(account.secret),
-        { name: 'HMAC', hash: account.algorithm },
-        false,
-        ['sign']
-    ).then(function (key) {
+    return importTotpKey(account).then(function (key) {
         return crypto.subtle.sign('HMAC', key, timeBuf);
     }).then(function (hmac) {
         var bytes = new Uint8Array(hmac);
@@ -156,8 +220,10 @@ function totp(account, timestamp) {
             (bytes[offset + 1] << 16) |
             (bytes[offset + 2] << 8) |
             bytes[offset + 3];
-        var otp = binary % Math.pow(10, account.digits);
-        return String(otp).padStart(account.digits, '0');
+        var otp = binary % Math.pow(10, digits);
+        var code = String(otp).padStart(digits, '0');
+        totpCodeCache.set(account, { sig: sig, code: code });
+        return code;
     });
 }
 
@@ -186,9 +252,18 @@ function loadSaved() {
     try {
         var data = JSON.parse(raw);
         if (!Array.isArray(data)) throw new Error('数据结构异常');
-        // 只保留结构完整的记录，一条脏数据不该让整张列表失效
+        // 只保留结构完整的记录，一条脏数据不该让整张列表失效；
+        // 同时把旧版本可能带空格/小写/非法参数的记录规范化。
         savedAccounts = data.filter(function (item) {
             return item && typeof item === 'object' && typeof item.secret === 'string' && item.secret;
+        }).map(function (item) {
+            item.secret = String(item.secret).replace(/[\s\-=]/g, '').toUpperCase();
+            item.period = normalizePeriod(item.period);
+            item.digits = normalizeDigits(item.digits);
+            item.algorithm = normalizeAlgorithm(item.algorithm);
+            return item;
+        }).filter(function (item) {
+            return item.secret;
         });
     } catch (e) {
         savedAccounts = [];
@@ -210,12 +285,31 @@ function persistSaved() {
     }
 }
 
+// 「记住这台设备」是持久偏好：关掉后刷新页面仍然保持关闭
+function loadSettings() {
+    var box = el('saveHistory');
+    if (!box) return;
+    try {
+        var saved = localStorage.getItem(REMEMBER_KEY);
+        if (saved === '0') box.checked = false;
+        else if (saved === '1') box.checked = true;
+    } catch (e) { }
+
+    box.addEventListener('change', function () {
+        try {
+            localStorage.setItem(REMEMBER_KEY, this.checked ? '1' : '0');
+        } catch (e) {
+            showToast('保存「记住这台设备」设置失败', 'error');
+        }
+    });
+}
+
 function accountKey(a) {
     return (a.issuer || '') + '|' + a.label + '|' + a.secret;
 }
 
 function addToSaved(account) {
-    if (!el('saveHistory').checked) return;
+    if (!el('saveHistory').checked) return false;
 
     var key = accountKey(account);
     var existing = null;
@@ -234,7 +328,7 @@ function addToSaved(account) {
             existing.algorithm = account.algorithm;
             persistSaved();
         }
-        return;
+        return changed;
     }
 
     savedAccounts.push({
@@ -246,12 +340,12 @@ function addToSaved(account) {
         algorithm: account.algorithm
     });
     persistSaved();
+    return true;
 }
 
 // ============================================
 // 渲染：验证码数字
 // ============================================
-var rowRingCircumference = 2 * Math.PI * 4.6;   // 行内倒计时小圆环
 var ringCircumference = 2 * Math.PI * 18;       // 主面板倒计时圆环（r=18）
 
 function renderDigits(code) {
@@ -470,13 +564,7 @@ function renderSavedList() {
             });
             actions.appendChild(rowCopyBtn);
             actions.appendChild(iconButton('danger', ICON_TRASH, '删除该账号', function () {
-                savedAccounts.splice(index, 1);
-                if (editingIndex === index) editingIndex = -1;
-                else if (editingIndex > index) editingIndex -= 1;
-                persistSaved();
-                renderSavedList();
-                updateOwner();
-                showToast('已删除该账号');
+                openDeleteDialog(account, this);
             }));
         }
 
@@ -592,21 +680,22 @@ function applyInput(options) {
     // 粘贴、二维码、otpauth 链接，或调用方显式要求。
     // 手动逐字输入不按时间自动保存——否则中途停顿会把 "MFRG…" 这类半截密钥记成账号。
     var viaLink = /^otpauth:\/\//i.test(raw.trim());
+    var savedChanged = false;
     if (viaLink || (options && options.immediate) || justPasted) {
-        addToSaved(account);
+        savedChanged = addToSaved(account);
     }
 
     updateOwner();
-    // 重命名进行中不重建列表，避免输入被打断
-    if (editingIndex === -1) renderSavedList();
+    // 只有列表内容真的变化时才重建；逐字输入不再反复重建整张列表
+    if (savedChanged && editingIndex === -1) renderSavedList();
     refresh();
 }
 
 // 手动输入的密钥：Enter / 失焦时视为输入完成，再写入本地历史
 function commitSave(account) {
     if (!account) return;
-    addToSaved(account);
-    if (editingIndex === -1) renderSavedList();
+    var changed = addToSaved(account);
+    if (changed && editingIndex === -1) renderSavedList();
 }
 
 function resetCodePanel() {
@@ -629,17 +718,12 @@ function resetCodePanel() {
 // ============================================
 // 行内倒计时：按该账号自己的周期计算，周期不同的账号也不会互相干扰
 function buildRowTimer(account, index) {
-    var period = account.period || DEFAULT_PARAMS.period;
+    var period = normalizePeriod(account.period);
     var box = document.createElement('span');
     box.className = 'saved-timer';
     box.id = 'row-timer-' + index;
     box.title = '每 ' + period + ' 秒刷新';
     box.innerHTML =
-        '<svg viewBox="0 0 12 12" aria-hidden="true">' +
-        '<circle class="st-track" cx="6" cy="6" r="4.6"/>' +
-        '<circle class="st-fill" id="row-ring-' + index + '" cx="6" cy="6" r="4.6" ' +
-        'stroke-dasharray="' + rowRingCircumference.toFixed(2) + '"/>' +
-        '</svg>' +
         '<b class="st-num">' + period + '</b>' +
         '<i class="st-unit">s</i>';
     return box;
@@ -651,18 +735,12 @@ function updateRowTimers(now) {
         var box = el('row-timer-' + index);
         if (!box) return;
 
-        var period = acc.period || DEFAULT_PARAMS.period;
+        var period = normalizePeriod(acc.period);
         var remaining = period - (secs % period);
 
         var num = box.querySelector('.st-num');
         if (num && num.textContent !== String(remaining)) {
             num.textContent = String(remaining);
-        }
-
-        var ring = el('row-ring-' + index);
-        if (ring) {
-            ring.style.strokeDashoffset =
-                rowRingCircumference * (1 - remaining / period);
         }
 
         box.classList.toggle('is-soon', remaining <= 5);
@@ -672,7 +750,7 @@ function updateRowTimers(now) {
 
 function refresh() {
     var now = Date.now();
-    var period = current ? current.period : DEFAULT_PARAMS.period;
+    var period = current ? normalizePeriod(current.period) : DEFAULT_PARAMS.period;
     var elapsed = Math.floor(now / 1000) % period;
     var remaining = period - elapsed;
 
@@ -700,6 +778,8 @@ function refresh() {
     // 已保存账号：无论是否输入密钥都持续刷新
     savedAccounts.forEach(function (acc, index) {
         totp(acc, now).then(function (code) {
+            // 异步返回前列表可能被删除/导入重排，先确认这个下标仍是同一个账号
+            if (savedAccounts[index] !== acc) return;
             var node = el('saved-code-' + index);
             if (!node) return;
             var text = formatCode(code);
@@ -805,37 +885,83 @@ el('copyBtn').addEventListener('click', function () {
 // ============================================
 // 二维码图片识别（上传 / 粘贴）
 // ============================================
+// jsQR 只在首次识别二维码时按需加载，避免每个访客都为 130KB 的解码库买单。
+var QR_LIB_SRC = 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js';
+var QR_LIB_SRI = 'sha384-hStSInNIZ8ljtOVrmrgf7zdHMapaLBWoSnPTtF0nzsybp4+LuhDz6sHuEVpWIX8o';
+var qrLibPromise = null;
+var qrLoadingNotified = false;
+
+function loadQrLib() {
+    if (typeof window.jsQR === 'function') return Promise.resolve(window.jsQR);
+    if (qrLibPromise) return qrLibPromise;
+
+    if (!qrLoadingNotified) {
+        qrLoadingNotified = true;
+        showToast('正在加载二维码识别组件…', 'default', 1800);
+    }
+
+    qrLibPromise = new Promise(function (resolve, reject) {
+        var script = document.createElement('script');
+        script.src = QR_LIB_SRC;
+        script.integrity = QR_LIB_SRI;
+        script.crossOrigin = 'anonymous';
+        script.async = true;
+        script.onload = function () {
+            if (typeof window.jsQR === 'function') resolve(window.jsQR);
+            else reject(new Error('jsQR 未初始化'));
+        };
+        script.onerror = function () {
+            reject(new Error('jsQR 加载失败'));
+        };
+        document.head.appendChild(script);
+    }).catch(function (err) {
+        // 允许网络恢复后重试，并重新给出加载提示
+        qrLibPromise = null;
+        qrLoadingNotified = false;
+        throw err;
+    });
+
+    return qrLibPromise;
+}
+
 function decodeImageFile(file) {
     if (!file) return;
-    if (typeof jsQR === 'undefined') {
-        showToast('二维码解码库未加载，请检查网络', 'error');
-        return;
-    }
-    var reader = new FileReader();
-    reader.onload = function (e) {
-        var img = new Image();
-        img.onload = function () {
-            var canvas = document.createElement('canvas');
-            canvas.width = img.width;
-            canvas.height = img.height;
-            var ctx = canvas.getContext('2d');
-            ctx.drawImage(img, 0, 0);
-            var data = ctx.getImageData(0, 0, canvas.width, canvas.height);
-            var result = jsQR(data.data, data.width, data.height);
-            if (result && result.data) {
-                el('secretInput').value = result.data;
-                applyInput({ immediate: true });
-                showToast('二维码解析成功', 'success');
-            } else {
-                showError('未能识别图片中的二维码，请换一张清晰截图');
-            }
+
+    loadQrLib().then(function () {
+        var reader = new FileReader();
+        reader.onload = function (e) {
+            var img = new Image();
+            img.onload = function () {
+                var canvas = document.createElement('canvas');
+                canvas.width = img.width;
+                canvas.height = img.height;
+                var ctx = canvas.getContext('2d');
+                ctx.drawImage(img, 0, 0);
+                var data = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                var result;
+                try {
+                    result = jsQR(data.data, data.width, data.height);
+                } catch (err) {
+                    showError('二维码识别失败，请换一张图片');
+                    return;
+                }
+                if (result && result.data) {
+                    el('secretInput').value = result.data;
+                    applyInput({ immediate: true });
+                    showToast('二维码解析成功', 'success');
+                } else {
+                    showError('未能识别图片中的二维码，请换一张清晰截图');
+                }
+            };
+            img.onerror = function () {
+                showError('图片读取失败，请换一张图片');
+            };
+            img.src = e.target.result;
         };
-        img.onerror = function () {
-            showError('图片读取失败，请换一张图片');
-        };
-        img.src = e.target.result;
-    };
-    reader.readAsDataURL(file);
+        reader.readAsDataURL(file);
+    }).catch(function () {
+        showToast('二维码解码库加载失败，请检查网络后重试', 'error');
+    });
 }
 
 el('uploadBtn').addEventListener('click', function () {
@@ -1011,7 +1137,7 @@ function normalizeImported(raw) {
     }
     if (!raw || typeof raw !== 'object') return null;
 
-    var secret = String(raw.secret || '').replace(/\s+/g, '').toUpperCase();
+    var secret = String(raw.secret || '').replace(/[\s\-=]/g, '').toUpperCase();
     if (!secret) return null;
     try {
         base32Decode(secret);      // 非法 Base32 直接丢弃
@@ -1019,10 +1145,8 @@ function normalizeImported(raw) {
         return null;
     }
 
-    var period = parseInt(raw.period, 10);
-    if (!period || period < 1 || period > 600) period = DEFAULT_PARAMS.period;
-    var digits = parseInt(raw.digits, 10);
-    if (digits !== 6 && digits !== 8) digits = DEFAULT_PARAMS.digits;
+    var period = normalizePeriod(raw.period);
+    var digits = normalizeDigits(raw.digits);
 
     var label = String(raw.label || '').trim() || '未命名账号';
     var issuer = String(raw.issuer || '').trim();
@@ -1138,6 +1262,82 @@ function closeImportDialog() {
     importState = null;
     el('importFileInput').value = '';
     el('exportBtn').focus();
+}
+
+// ============================================
+// 删除单个账号（二次确认）
+// ============================================
+function openDeleteDialog(account, trigger) {
+    if (!account) return;
+    deleteState = { account: account, trigger: trigger || null };
+
+    var name = displayName(account);
+    var issuer = (account.issuer || '').trim();
+    el('deleteDesc').textContent = issuer && issuer !== name ? name + ' · ' + issuer : name;
+
+    el('deleteModal').hidden = false;
+    document.body.classList.add('modal-open');
+    // 默认焦点放在「取消」，误触回车不会直接删除
+    el('deleteCancel').focus();
+}
+
+function closeDeleteDialog(restoreFocus) {
+    var modal = el('deleteModal');
+    if (!modal || modal.hidden) return;
+    modal.hidden = true;
+    document.body.classList.remove('modal-open');
+
+    var state = deleteState;
+    deleteState = null;
+    if (restoreFocus !== false && state && state.trigger && document.contains(state.trigger)) {
+        state.trigger.focus();
+    }
+}
+
+function focusAfterDelete(index) {
+    var rows = document.querySelectorAll('.saved-item');
+    if (rows.length) {
+        var row = rows[Math.min(index, rows.length - 1)];
+        // 优先落到同一位置的「复制验证码」，键盘操作可以继续取码
+        var target = row.querySelector('.saved-actions .icon-btn[aria-label="复制验证码"]') ||
+            row.querySelector('.saved-actions .icon-btn');
+        if (target) {
+            target.focus();
+            return;
+        }
+    }
+
+    var importLink = document.querySelector('.empty-import');
+    if (importLink) {
+        importLink.focus();
+        return;
+    }
+    var exportBtn = el('exportBtn');
+    if (exportBtn) exportBtn.focus();
+}
+
+function deleteAccount() {
+    if (!deleteState) return;
+    var account = deleteState.account;
+    var name = displayName(account);
+    var index = savedAccounts.indexOf(account);
+    if (index === -1) {
+        closeDeleteDialog();
+        return;
+    }
+
+    savedAccounts.splice(index, 1);
+    if (editingIndex === index) editingIndex = -1;
+    else if (editingIndex > index) editingIndex -= 1;
+
+    persistSaved();
+    renderSavedList();
+    updateOwner();
+    closeDeleteDialog(false);
+
+    var shortName = name.length > 20 ? name.slice(0, 20) + '…' : name;
+    showToast('已删除「' + shortName + '」');
+    focusAfterDelete(index);
 }
 
 // ============================================
@@ -1381,6 +1581,18 @@ el('clearModal').addEventListener('click', function (e) {
     if (e.target === this) closeClearDialog();
 });
 
+// 删除单个账号确认
+el('deleteConfirm').addEventListener('click', deleteAccount);
+el('deleteCancel').addEventListener('click', closeDeleteDialog);
+el('deleteClose').addEventListener('click', closeDeleteDialog);
+el('deleteBackup').addEventListener('click', function () {
+    exportJson();
+});
+
+el('deleteModal').addEventListener('click', function (e) {
+    if (e.target === this) closeDeleteDialog();
+});
+
 // 焦点限制在对话框内
 function trapFocus(e, container) {
     if (e.key !== 'Tab') return;
@@ -1411,6 +1623,10 @@ el('clearModal').addEventListener('keydown', function (e) {
     trapFocus(e, this);
 });
 
+el('deleteModal').addEventListener('keydown', function (e) {
+    trapFocus(e, this);
+});
+
 exportMenuEl.addEventListener('keydown', function (e) {
     var items = Array.prototype.slice.call(this.querySelectorAll('.export-item'));
     var idx = items.indexOf(document.activeElement);
@@ -1436,6 +1652,10 @@ document.addEventListener('click', function () {
 
 document.addEventListener('keydown', function (e) {
     if (e.key !== 'Escape') return;
+    if (!el('deleteModal').hidden) {
+        closeDeleteDialog();
+        return;
+    }
     if (!el('clearModal').hidden) {
         closeClearDialog();
         return;
@@ -1491,6 +1711,7 @@ document.addEventListener('keydown', function (e) {
 // ============================================
 el('currentYear').textContent = new Date().getFullYear();
 
+loadSettings();
 loadSaved();
 renderSavedList();
 renderDigits(null);
