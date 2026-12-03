@@ -1,6 +1,6 @@
 # 多因素身份验证 MFA 在线工具
 
-一个纯前端、零后端的 TOTP 验证码生成器。粘贴 Base32 密钥、`otpauth://` 链接，或直接上传 / 粘贴二维码截图，即可在本机浏览器里算出动态验证码，密钥全程不出本地。
+一个纯前端、零后端的 TOTP 验证码生成器。粘贴 Base32 密钥、`otpauth://` 链接，或直接上传 / 粘贴二维码截图，即可在本机浏览器里算出动态验证码，密钥全程不出本地。界面支持中英文切换。
 
 在线使用：<https://mfa.ewbang.com/>
 
@@ -26,6 +26,7 @@
 | 备份与恢复 | 导出 JSON / CSV、复制 otpauth 链接、导入 JSON（合并或覆盖，自动去重并跳过非法记录） |
 | 隐私开关 | 「记住这台设备」可随时关掉，关掉后新密钥不写入 localStorage，开关状态会记住 |
 | 可访问性 | 键盘可达、`aria-live` 播报验证码、焦点管理、`prefers-reduced-motion` 降级 |
+| 中英文切换 | 顶栏开关切换 `zh` / `en`，同步 `lang` 与标题、描述等元信息，选择记在本机 |
 
 ## 三步拿到验证码
 
@@ -59,12 +60,23 @@ otpauth://totp/GitHub:dev@example.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub&peri
 
 导出菜单提供四种操作：
 
-- **JSON**：`mfa-secrets-YYYYMMDD-HHmm.json`，含 `name` / `issuer` / `label` / `secret` / `algorithm` / `digits` / `period` / `otpauth`。
+- **JSON**：`mfa-secrets-YYYYMMDD-HHmm.json`，含 `name` / `customName` / `issuer` / `label` / `secret` / `algorithm` / `digits` / `period` / `manual` / `otpauth`。
 - **CSV**：便于导入表格或密码管理器。
 - **复制 otpauth 链接**：把所有账号拼成多行链接，可直接粘进其他验证器批量导入。
 - **导入备份**：读取 JSON（顶层数组或 `{ accounts: [...] }` 均可），弹窗里可选「合并」或「覆盖」，并展示新增 / 重复 / 无效条数。
 
 导入时会做去重（`issuer|label|secret`）与校验：非法 Base32、缺失密钥的记录会被跳过而不是写坏数据。
+
+## 多语言
+
+页面默认语言按「URL 参数 → 上次选择 → 浏览器语言 → 中文」的顺序决定：`?lang=en` 可直接分享英文版，`?lang=zh` 回到中文；用户点顶栏开关后会记住选择并写回地址栏，方便复制分享。
+
+- 文案集中在 `static/js/i18n.js`：HTML 用 `data-i18n` / `data-i18n-html` / `data-i18n-attr` 打标，脚本用 `window.I18N.t('key', {n: 3})` 取词；字典缺键时回退中文，再缺则返回键名，便于发现漏翻。
+- 切换时更新 `<html lang>`、`document.title` 以及 description / keywords / og / twitter 等元信息，并派发 `langchange` 事件，由 `app.js` 重绘动态渲染的区域（账号列表、倒计时提示、弹窗文案）。
+- 新增语言只需在 `LANGS` 与 `DICT` 里补一套键值，并在顶栏加一个 `data-lang="xx"` 按钮。
+- 若希望首次访问一律显示中文，把 `i18n.js` 里的 `AUTO_DETECT` 改为 `false`。
+
+> 注：英文内容在客户端渲染，源码 HTML 仍是中文；若要让搜索引擎分别收录两种语言，建议再生成一份静态 `/en/` 页面并把 `hreflang` 指向它。
 
 ## 技术实现
 
@@ -86,6 +98,7 @@ mfa.ewbang.com/
 └── static/
     ├── css/style.css       # 全部样式（设计令牌、布局、响应式、动效）
     ├── js/app.js           # TOTP、二维码、存储、导入导出、交互
+    ├── js/i18n.js          # 中英文文案字典与切换逻辑
     └── img/og-mfa.png      # 1200×630 分享图
 ```
 

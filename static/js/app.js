@@ -5,6 +5,12 @@
 // ============================================
 // 常量与状态
 // ============================================
+// 所有面向用户的文案统一走 i18n 字典（static/js/i18n.js）；
+// 字典缺失该键时返回键名本身，便于开发时一眼看出漏翻。
+function t(key, vars) {
+    return window.I18N ? window.I18N.t(key, vars) : key;
+}
+
 var STORAGE_KEY = 'mfaTotpAccounts';
 var REMEMBER_KEY = 'mfaTotpRememberDevice';
 var current = null;           // 当前解析出的认证信息
@@ -16,6 +22,13 @@ var justPasted = false;       // 刚刚粘贴过：粘贴内容是完整的，�
 var deleteState = null;       // 待确认删除的账号 { account, trigger }
 
 var DEFAULT_PARAMS = { period: 30, digits: 6, algorithm: 'SHA-1' };
+
+// 存储层的默认 label 保持固定值：它们参与 accountKey 去重，翻译只发生在展示时。
+// 改动这两个常量会让老数据的去重键变化，因此仅用于比对，不要写回存储。
+var LABEL_MANUAL = '手动输入的密钥';
+var LABEL_UNNAMED = '未命名账号';
+// 各语言下这两个默认 label 的展示文案：导入旧文件时不把它们当成用户自定义名称
+var DEFAULT_NAME_TEXTS = ['未命名账号', '手动输入的密钥', 'Unnamed account', 'Manually entered secret'];
 
 // ============================================
 // Toast
@@ -53,8 +66,8 @@ function base32Decode(input) {
     // 只忽略 RFC 4648 允许的空白分隔、连字符和填充符，其他字符必须报错，
     // 否则把 0/O 之类的输入静默删掉会生成一个错误的密钥。
     var clean = input.toUpperCase().replace(/[\s\-=]/g, '');
-    if (!clean) throw new Error('密钥不能为空');
-    if (/[^A-Z2-7]/.test(clean)) throw new Error('密钥包含非法字符（仅支持 A-Z 和 2-7）');
+    if (!clean) throw new Error(t('err.secretEmpty'));
+    if (/[^A-Z2-7]/.test(clean)) throw new Error(t('err.secretChars'));
 
     var bits = '';
     for (var i = 0; i < clean.length; i++) {
@@ -62,7 +75,7 @@ function base32Decode(input) {
         bits += idx.toString(2).padStart(5, '0');
     }
     var byteLen = Math.floor(bits.length / 8);
-    if (byteLen < 1) throw new Error('密钥太短');
+    if (byteLen < 1) throw new Error(t('err.secretShort'));
     var bytes = new Uint8Array(byteLen);
     for (var b = 0; b < byteLen; b++) {
         bytes[b] = parseInt(bits.slice(b * 8, b * 8 + 8), 2);
@@ -75,10 +88,10 @@ function base32Decode(input) {
 // ============================================
 function parseOtpauth(uri) {
     var m = uri.match(/^otpauth:\/\/([^/]+)\/([^?]+)\?(.*)$/i);
-    if (!m) throw new Error('otpauth 链接格式不正确');
+    if (!m) throw new Error(t('err.otpauthFormat'));
 
     var type = m[1].toLowerCase();
-    if (type !== 'totp') throw new Error('仅支持 TOTP 类型的链接');
+    if (type !== 'totp') throw new Error(t('err.otpauthType'));
 
     var label = decodeURIComponent(m[2] || '');
     var query = {};
@@ -88,13 +101,13 @@ function parseOtpauth(uri) {
         query[decodeURIComponent(pair[0]).toLowerCase()] = decodeURIComponent(pair[1] || '');
     });
 
-    if (!query.secret) throw new Error('链接中缺少 secret 密钥');
+    if (!query.secret) throw new Error(t('err.otpauthSecret'));
 
     var secret = String(query.secret).replace(/[\s\-=]/g, '').toUpperCase();
     try {
         base32Decode(secret);
     } catch (e) {
-        throw new Error('链接中的 secret 不是合法的 Base32 密钥');
+        throw new Error(t('err.otpauthSecretBad'));
     }
 
     var issuer = query.issuer || '';
@@ -107,7 +120,7 @@ function parseOtpauth(uri) {
 
     return {
         secret: secret,
-        label: (label || '').trim() || '未命名账号',
+        label: (label || '').trim() || LABEL_UNNAMED,
         issuer: issuer.trim(),
         period: normalizePeriod(query.period),
         digits: normalizeDigits(query.digits),
@@ -137,7 +150,7 @@ function normalizeDigits(value) {
 
 function parseInput(raw) {
     var text = (raw || '').trim();
-    if (!text) throw new Error('请输入密钥或 otpauth 链接');
+    if (!text) throw new Error(t('err.inputEmpty'));
 
     if (/^otpauth:\/\//i.test(text)) {
         return parseOtpauth(text);
@@ -146,7 +159,7 @@ function parseInput(raw) {
     base32Decode(text); // 校验合法性
     return {
         secret: text.replace(/[\s\-=]/g, '').toUpperCase(),
-        label: '手动输入的密钥',
+        label: LABEL_MANUAL,
         issuer: '',
         period: DEFAULT_PARAMS.period,
         digits: DEFAULT_PARAMS.digits,
@@ -169,7 +182,7 @@ function importTotpKey(account) {
     if (cached && cached.sig === sig) return cached.promise;
 
     if (!window.crypto || !crypto.subtle) {
-        return Promise.reject(new Error('当前环境不支持 Web Crypto，请通过 HTTPS 或 localhost 访问'));
+        return Promise.reject(new Error(t('err.noCrypto')));
     }
 
     var rawKey;
@@ -272,7 +285,7 @@ function loadSaved() {
             localStorage.setItem(STORAGE_KEY + '__backup', raw);
         } catch (err) { }
         window.setTimeout(function () {
-            showToast('本地密钥读取失败，原始数据已备份为 ' + STORAGE_KEY + '__backup', 'error', 7000);
+            showToast(t('toast.storageRead', { key: STORAGE_KEY + '__backup' }), 'error', 7000);
         }, 0);
     }
 }
@@ -281,7 +294,7 @@ function persistSaved() {
     try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(savedAccounts));
     } catch (e) {
-        showToast('本地保存失败：' + e.message, 'error');
+        showToast(t('toast.storageWrite', { msg: e.message }), 'error');
     }
 }
 
@@ -299,13 +312,15 @@ function loadSettings() {
         try {
             localStorage.setItem(REMEMBER_KEY, this.checked ? '1' : '0');
         } catch (e) {
-            showToast('保存「记住这台设备」设置失败', 'error');
+            showToast(t('toast.rememberFail'), 'error');
         }
     });
 }
 
 function accountKey(a) {
-    return (a.issuer || '') + '|' + a.label + '|' + a.secret;
+    // 用真实 label 参与去重：两个默认占位名（未命名 / 手动输入）在不同版本、
+    // 不同语言下写法可能不同，但它们代表的是"用户没起名"，不应因此产生重复条目。
+    return (a.issuer || '') + '|' + rawLabel(a) + '|' + a.secret;
 }
 
 function addToSaved(account) {
@@ -385,8 +400,8 @@ function renderParsed(account) {
     tags.innerHTML = '';
     [
         acc.algorithm || DEFAULT_PARAMS.algorithm,
-        (acc.digits || DEFAULT_PARAMS.digits) + ' 位',
-        (acc.period || DEFAULT_PARAMS.period) + ' 秒',
+        t('unit.digits', { n: acc.digits || DEFAULT_PARAMS.digits }),
+        t('unit.seconds', { n: acc.period || DEFAULT_PARAMS.period }),
         'TOTP'
     ].forEach(function (text) {
         var span = document.createElement('span');
@@ -396,11 +411,19 @@ function renderParsed(account) {
     });
 }
 
-// 账号显示名：优先用户自定义名称
+// 真实 label：导出与展示时把两个默认占位值视为“没有 label”
+function rawLabel(account) {
+    var label = (account.label || '').trim();
+    return (label === LABEL_MANUAL || label === LABEL_UNNAMED) ? '' : label;
+}
+
+// 账号显示名：优先用户自定义名称；默认 label 按当前语言翻译
 function displayName(account) {
     var custom = (account.customName || '').trim();
     if (custom) return custom;
-    return (account.label || '').trim() || '未命名账号';
+    var label = rawLabel(account);
+    if (label) return label;
+    return t(account.label === LABEL_MANUAL ? 'account.manual' : 'account.unnamed');
 }
 
 function initialOf(account) {
@@ -451,7 +474,7 @@ function renderSavedList() {
 
     var exportBtn = el('exportBtn');
     if (exportBtn) {
-        exportBtn.title = savedAccounts.length ? '导入 / 导出密钥' : '暂无密钥，可导入 JSON 备份';
+        exportBtn.title = savedAccounts.length ? t('export.menuTitle') : t('export.menuTitleEmpty');
     }
     // 没有记录时只锁住导出项，导入入口必须保持可用
     Array.prototype.forEach.call(document.querySelectorAll('#exportMenu [data-format]'), function (item) {
@@ -465,13 +488,13 @@ function renderSavedList() {
         empty.innerHTML =
             '<svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
             '<rect x="2" y="4" width="20" height="16" rx="3"/><path d="M8 10h8M8 14h5"/></svg>' +
-            '<strong>还没有记住的账号</strong>' +
-            '<span>成功解析密钥后会自动出现在这里<br>点铅笔图标即可重命名</span>';
+            '<strong>' + t('list.empty.title') + '</strong>' +
+            '<span>' + t('list.empty.desc') + '</span>';
 
         var importLink = document.createElement('button');
         importLink.className = 'empty-import';
         importLink.type = 'button';
-        importLink.textContent = '从 JSON 备份导入';
+        importLink.textContent = t('list.empty.import');
         importLink.addEventListener('click', function () {
             el('importFileInput').value = '';
             el('importFileInput').click();
@@ -503,7 +526,7 @@ function renderSavedList() {
             nameInput.id = 'saved-name-input-' + index;
             nameInput.value = label;
             nameInput.maxLength = 40;
-            nameInput.setAttribute('aria-label', '重命名该账号');
+            nameInput.setAttribute('aria-label', t('list.renameAria'));
             nameInput.addEventListener('keydown', function (e) {
                 if (e.key === 'Enter') {
                     e.preventDefault();
@@ -521,7 +544,7 @@ function renderSavedList() {
 
             var tip = document.createElement('div');
             tip.className = 'saved-issuer';
-            tip.textContent = 'Enter 保存 · Esc 取消';
+            tip.textContent = t('list.renameHint');
             meta.appendChild(tip);
         } else {
             var name = document.createElement('div');
@@ -530,7 +553,7 @@ function renderSavedList() {
             name.title = label;
             var issuer = document.createElement('div');
             issuer.className = 'saved-issuer';
-            issuer.textContent = account.issuer || '本地账号';
+            issuer.textContent = account.issuer || t('list.issuerFallback');
             meta.appendChild(name);
             meta.appendChild(issuer);
         }
@@ -549,21 +572,23 @@ function renderSavedList() {
         actions.className = 'saved-actions';
 
         if (editing) {
-            actions.appendChild(iconButton('confirm', ICON_CHECK, '保存名称', function () {
+            actions.appendChild(iconButton('confirm', ICON_CHECK, t('act.save'), function () {
                 commitRename(index);
             }));
-            actions.appendChild(iconButton('cancel', ICON_X, '取消重命名', function () {
+            actions.appendChild(iconButton('cancel', ICON_X, t('act.cancelRename'), function () {
                 cancelRename();
             }));
         } else {
-            actions.appendChild(iconButton('', ICON_PENCIL, '重命名', function () {
+            actions.appendChild(iconButton('', ICON_PENCIL, t('act.rename'), function () {
                 startRename(index);
             }));
-            var rowCopyBtn = iconButton('', ICON_COPY, '复制验证码', function () {
+            var rowCopyBtn = iconButton('', ICON_COPY, t('act.copy'), function () {
                 copySavedCode(rowCopyBtn, code.textContent);
             });
+            // 稳定的动作标识：删除后的焦点交接不能依赖会随语言变化的 aria-label
+            rowCopyBtn.dataset.act = 'copy';
             actions.appendChild(rowCopyBtn);
-            actions.appendChild(iconButton('danger', ICON_TRASH, '删除该账号', function () {
+            actions.appendChild(iconButton('danger', ICON_TRASH, t('act.delete'), function () {
                 openDeleteDialog(account, this);
             }));
         }
@@ -625,7 +650,7 @@ function commitRename(index) {
     }
     if (!value) {
         renderSavedList();
-        showToast('名称不能为空，已保留原名称', 'warn');
+        showToast(t('toast.nameEmpty'), 'warn');
         return;
     }
     if (value === (account.label || '').trim()) {
@@ -636,7 +661,7 @@ function commitRename(index) {
     persistSaved();
     renderSavedList();
     updateOwner();
-    showToast('已重命名为「' + value + '」');
+    showToast(t('toast.renamed', { name: value }));
 }
 
 function cancelRename() {
@@ -702,7 +727,7 @@ function resetCodePanel() {
     el('codePanel').classList.add('empty');
     el('copyBtn').disabled = true;
     renderParsed(DEFAULT_PARAMS);
-    el('codeNote').textContent = '输入密钥后自动生成';
+    el('codeNote').textContent = t('code.note.empty');
     el('codeProgress').style.width = '0%';
     el('ringText').textContent = '--';
     var fill = el('ringFill');
@@ -722,7 +747,7 @@ function buildRowTimer(account, index) {
     var box = document.createElement('span');
     box.className = 'saved-timer';
     box.id = 'row-timer-' + index;
-    box.title = '每 ' + period + ' 秒刷新';
+    box.title = t('timer.every', { n: period });
     box.innerHTML =
         '<b class="st-num">' + period + '</b>' +
         '<i class="st-unit">s</i>';
@@ -744,7 +769,7 @@ function updateRowTimers(now) {
         }
 
         box.classList.toggle('is-soon', remaining <= 5);
-        box.title = remaining + ' 秒后刷新';
+        box.title = t('timer.left', { n: remaining });
     });
 }
 
@@ -763,7 +788,7 @@ function refresh() {
             fill.style.strokeDashoffset =
                 (ringCircumference * (1 - remaining / period)).toFixed(2);
         }
-        el('codeMeta').textContent = '每 ' + period + ' 秒刷新';
+        el('codeMeta').textContent = t('code.meta', { n: period });
         // 最后 5 秒转为警示色，提醒尽快填写
         el('codePanel').classList.toggle('is-soon', remaining <= 5);
     } else {
@@ -802,7 +827,7 @@ function refresh() {
                 lastCode = code;
                 renderDigits(code);
                 el('codePanel').classList.remove('empty');
-                el('codeNote').textContent = '仅在本机计算，用完即弃';
+                el('codeNote').textContent = t('code.note.live');
             }
             var btn = el('copyBtn');
             btn.disabled = false;
@@ -820,11 +845,11 @@ function flashCopied() {
     var btn = el('copyBtn');
     var label = el('copyLabel');
     btn.classList.add('copied');
-    label.textContent = '已复制';
+    label.textContent = t('copy.copied');
     clearTimeout(copyTimer);
     copyTimer = setTimeout(function () {
         btn.classList.remove('copied');
-        label.textContent = '复制验证码';
+        label.textContent = t('copy.label');
     }, 1600);
 }
 
@@ -848,19 +873,19 @@ function writeClipboard(text, onDone) {
     if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(text).then(onDone).catch(function () {
             if (legacyCopy(text)) onDone();
-            else showToast('复制失败，请手动复制', 'error');
+            else showToast(t('toast.copyFail'), 'error');
         });
     } else if (legacyCopy(text)) {
         onDone();
     } else {
-        showToast('复制失败，请手动复制', 'error');
+        showToast(t('toast.copyFail'), 'error');
     }
 }
 
 // 主面板「复制验证码」：只有它自己会变成「已复制」
 function copyText(text) {
     writeClipboard(text, function () {
-        showToast('验证码已复制', 'success');
+        showToast(t('toast.copied'), 'success');
         flashCopied();
     });
 }
@@ -869,11 +894,11 @@ function copyText(text) {
 function copySavedCode(btn, raw) {
     var text = (raw || '').replace(/\s/g, '');
     if (!text || text.indexOf('-') !== -1) {
-        showToast('验证码尚未生成，请稍候', 'error');
+        showToast(t('toast.codePending'), 'error');
         return;
     }
     writeClipboard(text, function () {
-        showToast('验证码已复制', 'success');
+        showToast(t('toast.copied'), 'success');
         flashIconDone(btn);
     });
 }
@@ -897,7 +922,7 @@ function loadQrLib() {
 
     if (!qrLoadingNotified) {
         qrLoadingNotified = true;
-        showToast('正在加载二维码识别组件…', 'default', 1800);
+        showToast(t('toast.loadQr'), 'default', 1800);
     }
 
     qrLibPromise = new Promise(function (resolve, reject) {
@@ -942,25 +967,25 @@ function decodeImageFile(file) {
                 try {
                     result = jsQR(data.data, data.width, data.height);
                 } catch (err) {
-                    showError('二维码识别失败，请换一张图片');
+                    showError(t('err.qrDecode'));
                     return;
                 }
                 if (result && result.data) {
                     el('secretInput').value = result.data;
                     applyInput({ immediate: true });
-                    showToast('二维码解析成功', 'success');
+                    showToast(t('toast.qrOk'), 'success');
                 } else {
-                    showError('未能识别图片中的二维码，请换一张清晰截图');
+                    showError(t('err.qrNotFound'));
                 }
             };
             img.onerror = function () {
-                showError('图片读取失败，请换一张图片');
+                showError(t('err.imageRead'));
             };
             img.src = e.target.result;
         };
         reader.readAsDataURL(file);
     }).catch(function () {
-        showToast('二维码解码库加载失败，请检查网络后重试', 'error');
+        showToast(t('err.qrLib'), 'error');
     });
 }
 
@@ -1000,7 +1025,8 @@ function fileStamp() {
 
 function accountOtpauth(account) {
     var issuer = account.issuer || '';
-    var label = account.label || 'account';
+    // 默认占位名不写进链接，避免把界面的语言带进 otpauth:// 路径
+    var label = rawLabel(account) || 'account';
     var path = (issuer ? encodeURIComponent(issuer) + ':' : '') + encodeURIComponent(label);
     var params = [
         'secret=' + encodeURIComponent(account.secret),
@@ -1028,7 +1054,7 @@ function downloadFile(filename, text, mime) {
         }, 2000);
         return true;
     } catch (e) {
-        showToast('导出失败：' + e.message, 'error');
+        showToast(t('err.export', { msg: e.message }), 'error');
         return false;
     }
 }
@@ -1042,8 +1068,10 @@ function exportJson() {
         accounts: savedAccounts.map(function (a) {
             return {
                 name: displayName(a),
+                customName: (a.customName || '').trim(),
                 issuer: a.issuer || '',
-                label: a.label || '',
+                label: rawLabel(a),
+                manual: a.label === LABEL_MANUAL,
                 secret: a.secret,
                 algorithm: a.algorithm || 'SHA-1',
                 digits: a.digits || 6,
@@ -1057,7 +1085,7 @@ function exportJson() {
         JSON.stringify(payload, null, 2),
         'application/json;charset=utf-8'
     );
-    if (ok) showToast('已导出 ' + savedAccounts.length + ' 条密钥（JSON）', 'success');
+    if (ok) showToast(t('toast.exportedJson', { n: savedAccounts.length }), 'success');
 }
 
 function csvCell(value) {
@@ -1066,12 +1094,12 @@ function csvCell(value) {
 }
 
 function exportCsv() {
-    var rows = [['名称', '来源', '账号标识', '密钥', '算法', '位数', '周期(秒)', 'otpauth 链接']];
+    var rows = [t('csv.headers').split(',')];
     savedAccounts.forEach(function (a) {
         rows.push([
             displayName(a),
             a.issuer || '',
-            a.label || '',
+            rawLabel(a),
             a.secret,
             a.algorithm || 'SHA-1',
             a.digits || 6,
@@ -1088,7 +1116,7 @@ function exportCsv() {
         csv,
         'text/csv;charset=utf-8'
     );
-    if (ok) showToast('已导出 ' + savedAccounts.length + ' 条密钥（CSV）', 'success');
+    if (ok) showToast(t('toast.exportedCsv', { n: savedAccounts.length }), 'success');
 }
 
 // 降级方案：返回是否成功，提示交给调用方
@@ -1117,7 +1145,7 @@ function copyPlain(text, okMsg) {
 
 function copyOtpauth() {
     var text = savedAccounts.map(accountOtpauth).join('\n');
-    copyPlain(text, '已复制 ' + savedAccounts.length + ' 条 otpauth 链接');
+    copyPlain(text, t('toast.copiedOtpauth', { n: savedAccounts.length }));
 }
 
 // ============================================
@@ -1148,12 +1176,20 @@ function normalizeImported(raw) {
     var period = normalizePeriod(raw.period);
     var digits = normalizeDigits(raw.digits);
 
-    var label = String(raw.label || '').trim() || '未命名账号';
+    var rawLabelText = String(raw.label || '').trim();
+    var label = rawLabelText || (raw.manual ? LABEL_MANUAL : LABEL_UNNAMED);
     var issuer = String(raw.issuer || '').trim();
 
-    // 本页导出的 name 是展示名，与 label 不同则视为自定义名称
-    var customName = String(raw.customName || raw.name || '').trim();
-    if (customName === label) customName = '';
+    // 自定义名称优先取专用字段；旧文件只有展示名 name，
+    // 与 label 相同或本身就是默认名的译文，都不应固化成自定义名称。
+    var customName = String(raw.customName || '').trim();
+    if (!customName) {
+        var fallbackName = String(raw.name || '').trim();
+        if (fallbackName && fallbackName !== label &&
+            DEFAULT_NAME_TEXTS.indexOf(fallbackName) === -1) {
+            customName = fallbackName;
+        }
+    }
 
     var account = {
         secret: secret,
@@ -1210,12 +1246,14 @@ function updateImportFooter() {
     if (currentImportMode() === 'replace') {
         var total = importState.accounts.length;
         btn.disabled = total === 0;
-        label.textContent = total ? '覆盖为 ' + total + ' 条' : '没有可导入的条目';
+        label.textContent = total
+            ? t('import.footerReplace', { n: total })
+            : t('import.footerReplaceEmpty');
     } else {
         btn.disabled = importState.newCount === 0;
         label.textContent = importState.newCount
-            ? '导入 ' + importState.newCount + ' 条'
-            : '没有新条目';
+            ? t('import.footerImport', { n: importState.newCount })
+            : t('import.footerNone');
     }
 }
 
@@ -1242,7 +1280,7 @@ function showImportDialog(fileName, result) {
 
     var note = el('importNote');
     if (result.invalid) {
-        note.textContent = '另有 ' + result.invalid + ' 条记录因密钥非法或字段缺失被忽略。';
+        note.textContent = t('import.note', { n: result.invalid });
         note.hidden = false;
     } else {
         note.textContent = '';
@@ -1299,7 +1337,7 @@ function focusAfterDelete(index) {
     if (rows.length) {
         var row = rows[Math.min(index, rows.length - 1)];
         // 优先落到同一位置的「复制验证码」，键盘操作可以继续取码
-        var target = row.querySelector('.saved-actions .icon-btn[aria-label="复制验证码"]') ||
+        var target = row.querySelector('.saved-actions .icon-btn[data-act="copy"]') ||
             row.querySelector('.saved-actions .icon-btn');
         if (target) {
             target.focus();
@@ -1336,7 +1374,7 @@ function deleteAccount() {
     closeDeleteDialog(false);
 
     var shortName = name.length > 20 ? name.slice(0, 20) + '…' : name;
-    showToast('已删除「' + shortName + '」');
+    showToast(t('toast.deleted', { name: shortName }));
     focusAfterDelete(index);
 }
 
@@ -1346,8 +1384,8 @@ function deleteAccount() {
 function openClearDialog() {
     if (!savedAccounts.length) return;
     var total = savedAccounts.length;
-    el('clearDesc').textContent = '本机保存的 ' + total + ' 条密钥将被移除';
-    el('clearConfirm').textContent = '清空 ' + total + ' 条';
+    el('clearDesc').textContent = t('clear.desc', { n: total });
+    el('clearConfirm').textContent = t('clear.confirm', { n: total });
     el('clearModal').hidden = false;
     document.body.classList.add('modal-open');
     // 默认焦点放在「取消」，误触回车不会直接删除
@@ -1370,7 +1408,7 @@ function clearAllAccounts() {
     renderSavedList();
     updateOwner();
     closeClearDialog(false);
-    showToast('已清空全部本地账号');
+    showToast(t('toast.cleared'));
     // 列表已空，焦点交给空状态里的导入入口，避免落在被禁用的按钮上
     var next = document.querySelector('.empty-import');
     if (next) next.focus();
@@ -1404,18 +1442,20 @@ function applyImport() {
     closeImportDialog();
 
     if (mode === 'replace') {
-        showToast('已覆盖为 ' + added + ' 条密钥', 'success');
+        showToast(t('toast.replaced', { n: added }), 'success');
     } else if (added) {
-        showToast('已导入 ' + added + ' 条密钥' + (dup ? '，跳过 ' + dup + ' 条重复' : ''), 'success');
+        showToast(dup
+            ? t('toast.importedDup', { n: added, d: dup })
+            : t('toast.imported', { n: added }), 'success');
     } else {
-        showToast('没有需要导入的新条目');
+        showToast(t('toast.noNew'));
     }
 }
 
 function readImportFile(file) {
     if (!file) return;
     if (file.size > 2 * 1024 * 1024) {
-        showToast('文件超过 2MB，请确认选择的是 JSON 备份', 'error');
+        showToast(t('toast.fileTooBig'), 'error');
         return;
     }
 
@@ -1425,25 +1465,25 @@ function readImportFile(file) {
         try {
             data = JSON.parse(String(reader.result));
         } catch (e) {
-            showToast('不是有效的 JSON 文件', 'error');
+            showToast(t('toast.badJson'), 'error');
             return;
         }
 
         var list = Array.isArray(data) ? data : (data && Array.isArray(data.accounts) ? data.accounts : null);
         if (!list) {
-            showToast('文件里没有找到 accounts 数组', 'error');
+            showToast(t('toast.noAccounts'), 'error');
             return;
         }
 
         var result = analyzeImport(list);
         if (!result.accounts.length) {
-            showToast('文件里没有可识别的密钥记录', 'error');
+            showToast(t('toast.noSecrets'), 'error');
             return;
         }
         showImportDialog(file.name || 'backup.json', result);
     };
     reader.onerror = function () {
-        showToast('读取文件失败，请重试', 'error');
+        showToast(t('toast.readFail'), 'error');
     };
     reader.readAsText(file, 'utf-8');
 }
@@ -1543,7 +1583,7 @@ Array.prototype.forEach.call(exportMenuEl.querySelectorAll('.export-item'), func
         }
 
         if (!savedAccounts.length) {
-            showToast('还没有可导出的密钥', 'error');
+            showToast(t('toast.noExport'), 'error');
             return;
         }
         if (format === 'json') exportJson();
@@ -1716,8 +1756,45 @@ loadSaved();
 renderSavedList();
 renderDigits(null);
 renderParsed(DEFAULT_PARAMS);
+// 空闲态的两处说明文字由脚本负责，否则会停留在 HTML 里的中文
+el('codeMeta').textContent = t('code.meta', { n: DEFAULT_PARAMS.period });
+el('codeNote').textContent = t('code.note.empty');
 setInterval(refresh, 1000);
 refresh();
+
+// 切换语言后，脚本渲染出来的内容需要按新语言重绘；
+// HTML 里带 data-i18n 的静态文案由 i18n.js 自己处理。
+document.addEventListener('langchange', function () {
+    // 正在重命名时保留输入框，避免刚输入的名称被重绘丢掉
+    if (editingIndex === -1) renderSavedList();
+    updateOwner();
+    renderParsed(current || DEFAULT_PARAMS);
+    updateRowTimers(Date.now());
+
+    var copyLabelNode = el('copyLabel');
+    if (copyLabelNode) copyLabelNode.textContent = t('copy.label');
+
+    var period = current ? normalizePeriod(current.period) : DEFAULT_PARAMS.period;
+    el('codeMeta').textContent = t('code.meta', { n: period });
+    el('codeNote').textContent = current ? t('code.note.live') : t('code.note.empty');
+
+    var importModal = el('importModal');
+    if (importState && importModal && !importModal.hidden) updateImportFooter();
+
+    var clearModal = el('clearModal');
+    if (clearModal && !clearModal.hidden && savedAccounts.length) {
+        el('clearDesc').textContent = t('clear.desc', { n: savedAccounts.length });
+        el('clearConfirm').textContent = t('clear.confirm', { n: savedAccounts.length });
+    }
+
+    var deleteModal = el('deleteModal');
+    if (deleteState && deleteModal && !deleteModal.hidden) {
+        var deleting = displayName(deleteState.account);
+        var deletingIssuer = (deleteState.account.issuer || '').trim();
+        el('deleteDesc').textContent =
+            deletingIssuer && deletingIssuer !== deleting ? deleting + ' · ' + deletingIssuer : deleting;
+    }
+});
 // ============================================
 // 返回顶部
 // ============================================
