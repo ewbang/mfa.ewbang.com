@@ -35,7 +35,7 @@
     <meta name="twitter:description" content="粘贴 Base32 密钥、otpauth 链接或上传二维码，即刻生成 6 位动态验证码。">
     <meta name="twitter:image" content="https://mfa.ewbang.com/static/img/og-mfa.png?v=20261203">
 
-    <link rel="stylesheet" href="./static/css/style.css?v=20261226g">
+    <link rel="stylesheet" href="./static/css/style.css?v=20261226j">
 
     <script>
         if (location.hostname === 'mfa.ewbang.com') {
@@ -235,7 +235,13 @@
                     </button>
                     <input type="file" id="fileInput" accept="image/*" hidden>
                     <p id="fieldError" role="alert"><span id="fieldErrorText"></span></p>
-                    <label class="remember" data-i18n-attr="title:switch.title"><input type="checkbox" id="saveHistory"><span data-i18n="switch.label">记住这台设备</span></label>
+                    <div class="save-controls">
+                        <label class="remember" data-i18n-attr="title:switch.title"><input type="checkbox" id="saveHistory" checked><span data-i18n="switch.label">记住这台设备</span></label>
+                        <button id="saveAccount" type="button" disabled>
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h12l5 5v13H3V3zM8 3v6h8V3M7 21v-7h10v7"/></svg>
+                            <span data-i18n="save.manual">保存到本地</span>
+                        </button>
+                    </div>
                 </section>
                 <section class="card empty" id="codePanel">
                     <div class="caption">
@@ -390,7 +396,7 @@
                 <section class="doc-surface">
                     <h3><svg class="doc-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 6v5q0 7 9 11 9-4 9-11V6zM8 12l3 3 5-6"/></svg><span data-i18n="doc3.title">账号保存与迁移</span></h3>
                     <dl>
-                        <dt data-i18n="doc.save">本机保存</dt><dd data-i18n="doc3.p">勾选「记住这台设备」，账号会保存在当前浏览器中。公共设备上请保持关闭。</dd>
+                        <dt data-i18n="doc.save">本机保存</dt><dd data-i18n="doc3.p">勾选「记住这台设备」可自动保存账号。关闭后，仍可点「保存到本地」单独保存当前账号。请勿在公共设备上保存密钥。</dd>
                         <dt data-i18n="doc.move">扫码添加</dt><dd data-i18n="doc.moveText">点击复制按钮旁的二维码图标，确认平台和账号名称，再用另一台设备上的验证器扫码。</dd>
                         <dt data-i18n="doc.backup">备份与恢复</dt><dd data-i18n="doc.backupText">换设备或清除浏览器数据前，先导出 JSON 备份。文件包含密钥，请妥善保管。</dd>
                     </dl>
@@ -580,6 +586,25 @@
         </div>
     </div>
 
+    <dialog id="renameDialog" aria-labelledby="renameTitle">
+        <form id="renameForm" autocomplete="off">
+            <h2 id="renameTitle" data-i18n="rename.title">修改平台与账号名称</h2>
+            <div class="qr-fields">
+                <label><span data-i18n="qr.issuer">平台名称</span>
+                    <input id="renameIssuer" spellcheck="false" autofocus>
+                </label>
+                <label><span data-i18n="qr.account">账号名称</span>
+                    <input id="renameName" spellcheck="false" required>
+                </label>
+            </div>
+            <p id="renameError" role="alert" hidden></p>
+            <div class="modal-foot">
+                <button class="btn-ghost" id="renameCancel" type="button" data-i18n="import.cancel">取消</button>
+                <button class="btn-primary" type="submit" data-i18n="act.save">保存名称</button>
+            </div>
+        </form>
+    </dialog>
+
     <dialog id="accountQr" aria-labelledby="qrTitle" aria-describedby="qrHelp qrWarning">
         <form method="dialog">
             <h2 id="qrTitle" data-i18n="qr.title">扫码添加账号</h2>
@@ -701,9 +726,9 @@
         </div>
     </div>
 
-    <script src="./static/js/i18n.js?v=20261226f" defer></script>
+    <script src="./static/js/i18n.js?v=20261226j" defer></script>
     <script src="./static/js/vendor/qrcode-2.0.4.js" defer></script>
-    <script src="./static/js/app.js?v=20261226g" defer></script>
+    <script src="./static/js/app.js?v=20261226j" defer></script>
 </body>
 
 </html>

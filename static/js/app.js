@@ -17,7 +17,6 @@ var current = null;           // 当前解析出的认证信息
 var savedAccounts = [];       // 本地记住的账号
 var lastCode = '';            // 上一次渲染的验证码，避免无谓重绘
 var copyTimer = null;
-var editingIndex = -1;        // 正在重命名的账号下标
 var justPasted = false;       // 刚刚粘贴过：粘贴内容是完整的，可立即保存
 var deleteState = null;       // 待确认删除的账号 { account, trigger }
 
@@ -284,11 +283,13 @@ function loadSaved() {
     }
 }
 
-function persistSaved() {
+function persistSaved(accounts) {
     try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(savedAccounts));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(accounts || savedAccounts));
+        return true;
     } catch (e) {
         showToast(t('toast.storageWrite', { msg: e.message }), 'error');
+        return false;
     }
 }
 
@@ -315,41 +316,38 @@ function loadSettings() {
 function accountKey(a) {
     // 用真实 label 参与去重：两个默认占位名（未命名 / 手动输入）在不同版本、
     // 不同语言下写法可能不同，但它们代表的是"用户没起名"，不应因此产生重复条目。
-    return (a.issuer || '') + '|' + rawLabel(a) + '|' + a.secret;
+    // 平台改名后，原始链接和密钥仍对应同一条记录。
+    var issuer = typeof a.originalIssuer === 'string' ? a.originalIssuer : a.issuer;
+    return (issuer || '') + '|' + rawLabel(a) + '|' + a.secret;
 }
 
-function addToSaved(account) {
-    if (!el('saveHistory').checked) return false;
+function addToSaved(account, manual) {
+    if (!manual && !el('saveHistory').checked) return false;
 
     var key = accountKey(account);
-    var existing = null;
-    savedAccounts.forEach(function (item) {
-        if (!existing && accountKey(item) === key) existing = item;
+    var index = savedAccounts.findIndex(function (item) {
+        return accountKey(item) === key;
     });
-
-    // 同一个密钥再次导入：只同步参数，既不覆盖已有条目，也不新增重复条目
-    if (existing) {
-        var changed = existing.period !== account.period ||
-            existing.digits !== account.digits ||
-            existing.algorithm !== account.algorithm;
-        if (changed) {
-            existing.period = account.period;
-            existing.digits = account.digits;
-            existing.algorithm = account.algorithm;
-            persistSaved();
-        }
-        return changed;
+    var existing = savedAccounts[index];
+    if (existing && existing.period === account.period &&
+        existing.digits === account.digits && existing.algorithm === account.algorithm) {
+        if (manual) showToast(t('save.exists'));
+        return false;
     }
 
-    savedAccounts.push({
+    // 写入成功后再更新列表，保留同一账号已有的自定义名称。
+    var next = savedAccounts.slice();
+    next[index < 0 ? next.length : index] = Object.assign({}, existing, {
         secret: account.secret,
         label: account.label,
-        issuer: account.issuer,
+        issuer: existing ? existing.issuer : account.issuer,
         period: account.period,
         digits: account.digits,
         algorithm: account.algorithm
     });
-    persistSaved();
+    if (!persistSaved(next)) return false;
+    savedAccounts = next;
+    if (manual) showToast(t('save.done'), 'success');
     return true;
 }
 
@@ -433,7 +431,7 @@ function updateOwner() {
     }
     var saved = findSaved(current);
     var name = saved ? displayName(saved) : displayName(current);
-    var issuer = current.issuer || (saved && saved.issuer) || '';
+    var issuer = (saved || current).issuer || '';
     chip.textContent = issuer && issuer !== name ? name + ' · ' + issuer : name;
     chip.title = chip.textContent;
     chip.hidden = false;
@@ -485,11 +483,10 @@ function renderSavedList() {
     }
 
     savedAccounts.forEach(function (account, index) {
-        var editing = index === editingIndex;
         var label = displayName(account);
 
         var item = document.createElement('div');
-        item.className = 'saved-item' + (editing ? ' editing' : '');
+        item.className = 'saved-item';
 
         var avatar = document.createElement('span');
         avatar.className = 'saved-avatar';
@@ -498,44 +495,15 @@ function renderSavedList() {
         var meta = document.createElement('div');
         meta.className = 'saved-meta';
 
-        if (editing) {
-            var nameInput = document.createElement('input');
-            nameInput.type = 'text';
-            nameInput.className = 'saved-name-input';
-            nameInput.id = 'saved-name-input-' + index;
-            nameInput.value = label;
-            nameInput.maxLength = 40;
-            nameInput.setAttribute('aria-label', t('list.renameAria'));
-            nameInput.addEventListener('keydown', function (e) {
-                if (e.key === 'Enter') {
-                    e.preventDefault();
-                    commitRename(index);
-                } else if (e.key === 'Escape') {
-                    e.preventDefault();
-                    cancelRename();
-                }
-            });
-            // 点击页面其他位置视为保存
-            nameInput.addEventListener('blur', function () {
-                commitRename(index);
-            });
-            meta.appendChild(nameInput);
-
-            var tip = document.createElement('div');
-            tip.className = 'saved-issuer';
-            tip.textContent = t('list.renameHint');
-            meta.appendChild(tip);
-        } else {
-            var name = document.createElement('div');
-            name.className = 'saved-name';
-            name.textContent = label;
-            name.title = label;
-            var issuer = document.createElement('div');
-            issuer.className = 'saved-issuer';
-            issuer.textContent = account.issuer || t('list.issuerFallback');
-            meta.appendChild(name);
-            if (account.issuer && account.issuer !== label) meta.appendChild(issuer);
-        }
+        var name = document.createElement('div');
+        name.className = 'saved-name';
+        name.textContent = label;
+        name.title = label;
+        var issuer = document.createElement('div');
+        issuer.className = 'saved-issuer';
+        issuer.textContent = account.issuer || t('list.issuerFallback');
+        meta.appendChild(name);
+        if (account.issuer && account.issuer !== label) meta.appendChild(issuer);
 
         var code = document.createElement('div');
         code.className = 'saved-code';
@@ -550,49 +518,30 @@ function renderSavedList() {
         var actions = document.createElement('div');
         actions.className = 'saved-actions';
 
-        if (editing) {
-            actions.appendChild(iconButton('confirm', ICON_CHECK, t('act.save'), function () {
-                commitRename(index);
-            }));
-            actions.appendChild(iconButton('cancel', ICON_X, t('act.cancelRename'), function () {
-                cancelRename();
-            }));
-        } else {
-            var rowCopyBtn = iconButton('', ICON_COPY, t('act.copy'), function () {
-                copySavedCode(rowCopyBtn, code.textContent);
-            });
-            // 稳定的动作标识：删除后的焦点交接不能依赖会随语言变化的 aria-label
-            rowCopyBtn.dataset.act = 'copy';
-            actions.appendChild(rowCopyBtn);
-            var qrBtn = iconButton('', el('showQrBtn').innerHTML, t('qr.show') + ' · ' + label, function () {
-                this.focus({ preventScroll: true });
-                showAccountQr(account);
-            });
-            qrBtn.setAttribute('aria-haspopup', 'dialog');
-            qrBtn.setAttribute('aria-controls', 'accountQr');
-            actions.appendChild(qrBtn);
-            var more = document.createElement('details');
-            more.name = 'account-options';
-            var toggle = document.createElement('summary');
-            toggle.title = t('ui.more');
-            toggle.setAttribute('aria-label', t('ui.more') + ' · ' + label);
-            toggle.textContent = '⋮';
-            more.appendChild(toggle);
-            var menu = document.createElement('div');
-            menu.className = 'row-menu';
-            var rename = iconButton('', ICON_PENCIL, t('act.rename'), function () {
-                startRename(index);
-            });
-            rename.append(t('act.rename'));
-            var remove = iconButton('danger', ICON_TRASH, t('act.delete'), function () {
-                more.open = false;
-                openDeleteDialog(account, toggle);
-            });
-            remove.append(t('act.delete'));
-            menu.append(rename, remove);
-            more.appendChild(menu);
-            actions.appendChild(more);
-        }
+        var rowCopyBtn = iconButton('', ICON_COPY, t('act.copy'), function () {
+            copySavedCode(rowCopyBtn, code.textContent);
+        });
+        // 稳定的动作标识：删除后的焦点交接不能依赖会随语言变化的 aria-label
+        rowCopyBtn.dataset.act = 'copy';
+        actions.appendChild(rowCopyBtn);
+        var qrBtn = iconButton('', el('showQrBtn').innerHTML, t('qr.show') + ' · ' + label, function () {
+            this.focus({ preventScroll: true });
+            showAccountQr(account);
+        });
+        qrBtn.setAttribute('aria-haspopup', 'dialog');
+        qrBtn.setAttribute('aria-controls', 'accountQr');
+        actions.appendChild(qrBtn);
+        var rename = iconButton('', ICON_PENCIL, t('act.rename') + ' · ' + label, function () {
+            this.focus();
+            startRename(account);
+        });
+        rename.dataset.act = 'rename';
+        rename.setAttribute('aria-haspopup', 'dialog');
+        var remove = iconButton('danger', ICON_TRASH, t('act.delete') + ' · ' + label, function () {
+            openDeleteDialog(account, this);
+        });
+        remove.setAttribute('aria-haspopup', 'dialog');
+        actions.append(rename, remove);
 
         item.appendChild(avatar);
         item.appendChild(meta);
@@ -608,7 +557,6 @@ function renderSavedList() {
 // 重命名
 // ============================================
 var ICON_CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
-var ICON_X = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
 var ICON_PENCIL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>';
 var ICON_COPY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
 var ICON_TRASH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>';
@@ -628,48 +576,63 @@ function iconButton(extraClass, icon, label, onClick) {
     return btn;
 }
 
-function startRename(index) {
-    editingIndex = index;
-    renderSavedList();
-    var input = el('saved-name-input-' + index);
-    if (input) {
-        input.focus();
-        input.select();
-    }
+var renameDialog = el('renameDialog');
+var renameTarget = null;
+
+function startRename(account) {
+    renameTarget = account;
+    el('renameIssuer').value = account.issuer || '';
+    el('renameName').value = displayName(account);
+    el('renameError').hidden = true;
+    renameDialog.showModal();
+    el('renameIssuer').select();
 }
 
-function commitRename(index) {
-    if (editingIndex !== index) return;
-    var input = el('saved-name-input-' + index);
-    var value = input ? input.value.trim() : '';
-    var account = savedAccounts[index];
-    editingIndex = -1;
+el('renameCancel').onclick = function () { renameDialog.close(); };
+renameDialog.addEventListener('close', function () {
+    renameTarget = null;
+    el('renameForm').reset();
+});
 
-    if (!account) {
-        renderSavedList();
+el('renameForm').addEventListener('submit', function (event) {
+    event.preventDefault();
+    var index = savedAccounts.indexOf(renameTarget);
+    if (index < 0) return;
+    var name = el('renameName').value.trim();
+    var issuer = el('renameIssuer').value.trim();
+    var error = el('renameError');
+    if (!name) {
+        error.textContent = t('toast.nameEmpty');
+        error.hidden = false;
+        el('renameName').focus();
         return;
     }
-    if (!value) {
-        renderSavedList();
-        showToast(t('toast.nameEmpty'), 'warn');
+
+    var updated = Object.assign({}, renameTarget);
+    if (issuer !== (updated.issuer || '')) {
+        if (updated.originalIssuer === undefined) updated.originalIssuer = updated.issuer || '';
+        updated.issuer = issuer;
+        if (issuer === updated.originalIssuer) delete updated.originalIssuer;
+    }
+    if (name !== displayName(renameTarget)) {
+        if (name === rawLabel(updated)) delete updated.customName;
+        else updated.customName = name;
+    }
+    var next = savedAccounts.slice();
+    next[index] = updated;
+    if (!persistSaved(next)) {
+        error.textContent = t('rename.error');
+        error.hidden = false;
         return;
     }
-    if (value === (account.label || '').trim()) {
-        delete account.customName;
-    } else {
-        account.customName = value;
-    }
-    persistSaved();
+    savedAccounts = next;
+    renameDialog.close();
     renderSavedList();
     updateOwner();
-    showToast(t('toast.renamed', { name: value }));
-}
-
-function cancelRename() {
-    if (editingIndex === -1) return;
-    editingIndex = -1;
-    renderSavedList();
-}
+    refresh();
+    el('savedList').children[index].querySelector('[data-act="rename"]').focus();
+    showToast(t('toast.renamed'), 'success');
+});
 
 // ============================================
 // 状态渲染
@@ -706,6 +669,7 @@ function applyInput(options) {
     el('example').hidden = true;
     el('copyBtn').disabled = true;
     el('showQrBtn').disabled = true;
+    el('saveAccount').disabled = true;
 
     // 只有“一次到位”的内容才自动入库：
     // 粘贴、二维码、otpauth 链接，或调用方显式要求。
@@ -718,7 +682,7 @@ function applyInput(options) {
 
     updateOwner();
     // 只有列表内容真的变化时才重建；逐字输入不再反复重建整张列表
-    if (savedChanged && editingIndex === -1) renderSavedList();
+    if (savedChanged) renderSavedList();
     refresh();
 }
 
@@ -726,13 +690,14 @@ function applyInput(options) {
 function commitSave(account) {
     if (!account) return;
     var changed = addToSaved(account);
-    if (changed && editingIndex === -1) renderSavedList();
+    if (changed) renderSavedList();
 }
 
 function resetCodePanel() {
     el('codePanel').classList.add('empty');
     el('copyBtn').disabled = true;
     el('showQrBtn').disabled = true;
+    el('saveAccount').disabled = true;
     var demo = !el('secretInput').value.trim();
     el('example').hidden = !demo;
     el('codeMeta').textContent = demo ? t('code.meta', { n: DEFAULT_PARAMS.period }) : t('code.note.empty');
@@ -845,6 +810,7 @@ function refresh() {
             var btn = el('copyBtn');
             btn.disabled = false;
             el('showQrBtn').disabled = false;
+            el('saveAccount').disabled = false;
             btn.dataset.code = code;
         }).catch(function (e) {
             if (account !== current) return;
@@ -1018,7 +984,7 @@ el('fileInput').addEventListener('change', function () {
 });
 
 window.addEventListener('paste', function (e) {
-    if (el('tool').hidden || qrDialog.open || document.body.classList.contains('modal-open')) return;
+    if (el('tool').hidden || qrDialog.open || renameDialog.open || document.body.classList.contains('modal-open')) return;
     var items = e.clipboardData && e.clipboardData.items;
     if (!items) return;
     for (var i = 0; i < items.length; i++) {
@@ -1044,9 +1010,9 @@ function fileStamp() {
 }
 
 function accountOtpauth(account) {
-    var issuer = account.issuer || '';
+    var issuer = (account.issuer || '').replace(/:/g, '：');
     // 默认占位名不写进链接，避免把界面的语言带进 otpauth:// 路径
-    var label = rawLabel(account) || 'account';
+    var label = (account.customName || rawLabel(account) || 'account').replace(/:/g, '：');
     var path = (issuer ? encodeURIComponent(issuer) + ':' : '') + encodeURIComponent(label);
     var params = [
         'secret=' + encodeURIComponent(account.secret),
@@ -1081,7 +1047,7 @@ function refreshAccountQr() {
     var issuer = el('qrIssuer').value.trim().replace(/:/g, '：');
     var label = el('qrAccount').value.trim().replace(/:/g, '：');
     try {
-        drawAccountQr(canvas, Object.assign({}, qrSource, { issuer: issuer, label: label }));
+        drawAccountQr(canvas, Object.assign({}, qrSource, { issuer: issuer, label: label, customName: '' }));
         canvas.hidden = false;
         el('qrError').hidden = true;
     } catch (err) {
@@ -1097,7 +1063,7 @@ function showAccountQr(account, names) {
     names = names || account;
     var name = (names.customName || '').trim() || rawLabel(names);
     // 部分验证器主要显示 issuer。没有原平台时用非邮箱的本地名称补充。
-    el('qrIssuer').value = names.issuer || (name.includes('@') ? '' : name);
+    el('qrIssuer').value = names.issuer || (names.originalIssuer !== undefined || name.includes('@') ? '' : name);
     el('qrAccount').value = name;
     qrDialog.showModal();
     refreshAccountQr();
@@ -1159,6 +1125,7 @@ function exportJson() {
                 name: displayName(a),
                 customName: (a.customName || '').trim(),
                 issuer: a.issuer || '',
+                originalIssuer: a.originalIssuer,
                 label: rawLabel(a),
                 manual: a.label === LABEL_MANUAL,
                 secret: a.secret,
@@ -1288,6 +1255,7 @@ function normalizeImported(raw) {
         digits: digits,
         algorithm: normalizeAlgorithm(raw.algorithm)
     };
+    if (typeof raw.originalIssuer === 'string') account.originalIssuer = raw.originalIssuer;
     if (customName) account.customName = customName;
     return account;
 }
@@ -1454,8 +1422,6 @@ function deleteAccount() {
     }
 
     savedAccounts.splice(index, 1);
-    if (editingIndex === index) editingIndex = -1;
-    else if (editingIndex > index) editingIndex -= 1;
 
     persistSaved();
     renderSavedList();
@@ -1492,7 +1458,6 @@ function closeClearDialog(restoreFocus) {
 
 function clearAllAccounts() {
     savedAccounts = [];
-    editingIndex = -1;
     persistSaved();
     renderSavedList();
     updateOwner();
@@ -1524,7 +1489,6 @@ function applyImport() {
         });
     }
 
-    editingIndex = -1;
     persistSaved();
     renderSavedList();
     updateOwner();
@@ -1621,9 +1585,17 @@ el('secretInput').addEventListener('keydown', function (e) {
 
 // 离开输入框（点了别处、切到其他控件）也把当前密钥记下来；
 // 太短的串多半是输入到一半，不落库
-el('secretInput').addEventListener('blur', function () {
+el('secretInput').addEventListener('blur', function (event) {
+    if (event.relatedTarget === el('saveAccount')) return;
     if (!current || current.secret.length < 8) return;
     commitSave(current);
+});
+
+el('saveAccount').addEventListener('click', function () {
+    if (!current || !addToSaved(current, true)) return;
+    renderSavedList();
+    updateOwner();
+    refresh();
 });
 
 el('inputClear').addEventListener('click', function () {
@@ -1788,6 +1760,7 @@ document.addEventListener('keydown', function (e) {
 // ============================================
 // 工具与帮助页面共用侧栏，保留输入和倒计时状态。
 function showPage() {
+    if (renameDialog.open) renameDialog.close();
     if (qrDialog.open) qrDialog.close();
     var id = location.hash.slice(1);
     if (id !== 'intro' && id !== 'faq') id = 'tool';
@@ -1867,17 +1840,6 @@ el('importBtn').onclick = function () {
     el('importFileInput').click();
 };
 
-function closeAccountMenu(event) {
-    var open = document.querySelector('.saved-actions details[open]');
-    if (!open || (event.type === 'click' && open.contains(event.target))) return;
-    open.open = false;
-    if (event.key === 'Escape') open.querySelector('summary').focus();
-}
-document.addEventListener('click', closeAccountMenu);
-document.addEventListener('keydown', function (event) {
-    if (event.key === 'Escape') closeAccountMenu(event);
-});
-
 // ============================================
 // 初始化
 // ============================================
@@ -1905,8 +1867,7 @@ tick();
 // 切换语言后，脚本渲染出来的内容需要按新语言重绘；
 // HTML 里带 data-i18n 的静态文案由 i18n.js 自己处理。
 document.addEventListener('langchange', function () {
-    // 正在重命名时保留输入框，避免刚输入的名称被重绘丢掉
-    if (editingIndex === -1) renderSavedList();
+    renderSavedList();
     updateOwner();
     if (!current) resetCodePanel();
     updateRowTimers(Date.now());
