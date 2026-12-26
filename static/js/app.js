@@ -240,12 +240,6 @@ function totp(account, timestamp) {
     });
 }
 
-function formatCode(code) {
-    if (!code) return '------';
-    var half = Math.ceil(code.length / 2);
-    return code.slice(0, half) + ' ' + code.slice(half);
-}
-
 // ============================================
 // 本地历史（localStorage）
 // ============================================
@@ -310,6 +304,7 @@ function loadSettings() {
 
     box.addEventListener('change', function () {
         try {
+            if (this.checked && current) commitSave(current);
             localStorage.setItem(REMEMBER_KEY, this.checked ? '1' : '0');
         } catch (e) {
             showToast(t('toast.rememberFail'), 'error');
@@ -363,12 +358,12 @@ function addToSaved(account) {
 // ============================================
 var ringCircumference = 2 * Math.PI * 18;       // 主面板倒计时圆环（r=18）
 
-function renderDigits(code) {
-    var box = el('codeValue');
-    var total = code ? code.length : (current ? current.digits : DEFAULT_PARAMS.digits);
+function renderDigits(box, code, digits) {
+    var total = code ? code.length : normalizeDigits(digits);
     var half = Math.ceil(total / 2);
     var chars = code ? code.split('') : new Array(total).fill('–');
 
+    box.dataset.digits = total;
     box.innerHTML = '';
     box.classList.toggle('placeholder', !code);
 
@@ -384,31 +379,10 @@ function renderDigits(code) {
             var cell = document.createElement('span');
             cell.className = 'digit' + (code ? '' : ' is-empty');
             cell.textContent = chars[i];
-            cell.style.animationDelay = ((i - from) * 36 + g * 20) + 'ms';
             group.appendChild(cell);
         }
         box.appendChild(group);
     }
-}
-
-function renderParsed(account) {
-    var box = el('parsedBox');
-    var tags = el('paramTags');
-    if (!box || !tags) return;
-    var acc = account || DEFAULT_PARAMS;
-    box.classList.remove('hidden');
-    tags.innerHTML = '';
-    [
-        acc.algorithm || DEFAULT_PARAMS.algorithm,
-        t('unit.digits', { n: acc.digits || DEFAULT_PARAMS.digits }),
-        t('unit.seconds', { n: acc.period || DEFAULT_PARAMS.period }),
-        'TOTP'
-    ].forEach(function (text) {
-        var span = document.createElement('span');
-        span.className = 'param-tag';
-        span.textContent = text;
-        tags.appendChild(span);
-    });
 }
 
 // 真实 label：导出与展示时把两个默认占位值视为“没有 label”
@@ -436,13 +410,17 @@ function findSaved(account) {
     if (!account) return null;
     var key = accountKey(account);
     var bySecret = null;
+    var matches = 0;
     for (var i = 0; i < savedAccounts.length; i++) {
         var item = savedAccounts[i];
         if (accountKey(item) === key) return item;
         // 只粘贴了纯密钥时没有 label / issuer，退化为按密钥匹配，便于显示账号名
-        if (!bySecret && item.secret === account.secret) bySecret = item;
+        if (item.secret === account.secret && !account.issuer && !rawLabel(account)) {
+            bySecret = item;
+            matches++;
+        }
     }
-    return bySecret;
+    return matches === 1 ? bySecret : null;
 }
 
 // 更新验证码卡片右上角的当前账号标识
@@ -474,9 +452,10 @@ function renderSavedList() {
 
     var exportBtn = el('exportBtn');
     if (exportBtn) {
+        exportBtn.disabled = !savedAccounts.length;
         exportBtn.title = savedAccounts.length ? t('export.menuTitle') : t('export.menuTitleEmpty');
     }
-    // 没有记录时只锁住导出项，导入入口必须保持可用
+    // 导入入口始终可用。
     Array.prototype.forEach.call(document.querySelectorAll('#exportMenu [data-format]'), function (item) {
         item.disabled = savedAccounts.length === 0;
     });
@@ -555,13 +534,13 @@ function renderSavedList() {
             issuer.className = 'saved-issuer';
             issuer.textContent = account.issuer || t('list.issuerFallback');
             meta.appendChild(name);
-            meta.appendChild(issuer);
+            if (account.issuer && account.issuer !== label) meta.appendChild(issuer);
         }
 
         var code = document.createElement('div');
         code.className = 'saved-code';
         code.id = 'saved-code-' + index;
-        code.textContent = '------';
+        renderDigits(code, null, account.digits);
 
         var codeCell = document.createElement('div');
         codeCell.className = 'saved-code-cell';
@@ -579,18 +558,40 @@ function renderSavedList() {
                 cancelRename();
             }));
         } else {
-            actions.appendChild(iconButton('', ICON_PENCIL, t('act.rename'), function () {
-                startRename(index);
-            }));
             var rowCopyBtn = iconButton('', ICON_COPY, t('act.copy'), function () {
                 copySavedCode(rowCopyBtn, code.textContent);
             });
             // 稳定的动作标识：删除后的焦点交接不能依赖会随语言变化的 aria-label
             rowCopyBtn.dataset.act = 'copy';
             actions.appendChild(rowCopyBtn);
-            actions.appendChild(iconButton('danger', ICON_TRASH, t('act.delete'), function () {
-                openDeleteDialog(account, this);
-            }));
+            var qrBtn = iconButton('', el('showQrBtn').innerHTML, t('qr.show') + ' · ' + label, function () {
+                this.focus({ preventScroll: true });
+                showAccountQr(account);
+            });
+            qrBtn.setAttribute('aria-haspopup', 'dialog');
+            qrBtn.setAttribute('aria-controls', 'accountQr');
+            actions.appendChild(qrBtn);
+            var more = document.createElement('details');
+            more.name = 'account-options';
+            var toggle = document.createElement('summary');
+            toggle.title = t('ui.more');
+            toggle.setAttribute('aria-label', t('ui.more') + ' · ' + label);
+            toggle.textContent = '⋮';
+            more.appendChild(toggle);
+            var menu = document.createElement('div');
+            menu.className = 'row-menu';
+            var rename = iconButton('', ICON_PENCIL, t('act.rename'), function () {
+                startRename(index);
+            });
+            rename.append(t('act.rename'));
+            var remove = iconButton('danger', ICON_TRASH, t('act.delete'), function () {
+                more.open = false;
+                openDeleteDialog(account, toggle);
+            });
+            remove.append(t('act.delete'));
+            menu.append(rename, remove);
+            more.appendChild(menu);
+            actions.appendChild(more);
         }
 
         item.appendChild(avatar);
@@ -688,6 +689,9 @@ function applyInput(options) {
     clearError();
     el('inputClear').hidden = !el('secretInput').value;
     var raw = el('secretInput').value;
+    clearTimeout(copyTimer);
+    el('copyBtn').classList.remove('copied');
+    el('copyLabel').textContent = t('copy.label');
     var account;
     try {
         account = parseInput(raw);
@@ -699,7 +703,9 @@ function applyInput(options) {
         return;
     }
     current = account;
-    renderParsed(account);
+    el('example').hidden = true;
+    el('copyBtn').disabled = true;
+    el('showQrBtn').disabled = true;
 
     // 只有“一次到位”的内容才自动入库：
     // 粘贴、二维码、otpauth 链接，或调用方显式要求。
@@ -726,16 +732,16 @@ function commitSave(account) {
 function resetCodePanel() {
     el('codePanel').classList.add('empty');
     el('copyBtn').disabled = true;
-    renderParsed(DEFAULT_PARAMS);
-    el('codeNote').textContent = t('code.note.empty');
-    el('codeProgress').style.width = '0%';
-    el('ringText').textContent = '--';
-    var fill = el('ringFill');
-    if (fill) fill.style.strokeDashoffset = ringCircumference.toFixed(2);
-    el('codeValue').classList.add('placeholder');
+    el('showQrBtn').disabled = true;
+    var demo = !el('secretInput').value.trim();
+    el('example').hidden = !demo;
+    el('codeMeta').textContent = demo ? t('code.meta', { n: DEFAULT_PARAMS.period }) : t('code.note.empty');
+    el('ringText').textContent = demo ? '24' : '--';
+    el('ringFill').style.strokeDashoffset = ringCircumference * (demo ? 0.2 : 1);
+    el('codePanel').classList.remove('is-soon');
     el('codeOwner').hidden = true;
-    el('codeOwner').textContent = '';
-    renderDigits(null);
+    delete el('copyBtn').dataset.code;
+    renderDigits(el('codeValue'), demo ? '382916' : null);
 }
 
 // ============================================
@@ -768,13 +774,32 @@ function updateRowTimers(now) {
             num.textContent = String(remaining);
         }
 
+        box.style.setProperty('--left', (remaining / period * 100) + '%');
         box.classList.toggle('is-soon', remaining <= 5);
         box.title = t('timer.left', { n: remaining });
     });
 }
 
+// 用同一次采样驱动时间显示、所有账号的 TOTP 和倒计时。
+function renderClock(now) {
+    var date = new Date(now);
+    var iso = date.toISOString();
+    var offset = -date.getTimezoneOffset();
+    var minutes = Math.abs(offset);
+    var zone = (offset < 0 ? '-' : '+') + pad2(Math.floor(minutes / 60)) + ':' + pad2(minutes % 60);
+    var local = el('localTime');
+    local.dateTime = iso;
+    local.textContent = date.getFullYear() + '-' + pad2(date.getMonth() + 1) + '-' + pad2(date.getDate()) +
+        ' ' + pad2(date.getHours()) + ':' + pad2(date.getMinutes()) + ':' + pad2(date.getSeconds());
+    el('utcOffset').textContent = 'UTC' + zone;
+    el('utcTime').dateTime = iso;
+    el('utcTime').textContent = iso.slice(0, 19).replace('T', ' ');
+    el('unixTime').textContent = Math.floor(now / 1000);
+}
+
 function refresh() {
     var now = Date.now();
+    renderClock(now);
     var period = current ? normalizePeriod(current.period) : DEFAULT_PARAMS.period;
     var elapsed = Math.floor(now / 1000) % period;
     var remaining = period - elapsed;
@@ -782,7 +807,6 @@ function refresh() {
     // 倒计时（仅在已解析密钥时启用以避免误导）
     if (current) {
         el('ringText').textContent = remaining;
-        el('codeProgress').style.width = (remaining / period * 100).toFixed(2) + '%';
         var fill = el('ringFill');
         if (fill) {
             fill.style.strokeDashoffset =
@@ -792,9 +816,6 @@ function refresh() {
         // 最后 5 秒转为警示色，提醒尽快填写
         el('codePanel').classList.toggle('is-soon', remaining <= 5);
     } else {
-        el('ringText').textContent = '--';
-        var emptyRing = el('ringFill');
-        if (emptyRing) emptyRing.style.strokeDashoffset = ringCircumference.toFixed(2);
         el('codePanel').classList.remove('is-soon');
     }
 
@@ -807,14 +828,7 @@ function refresh() {
             if (savedAccounts[index] !== acc) return;
             var node = el('saved-code-' + index);
             if (!node) return;
-            var text = formatCode(code);
-            if (node.textContent === text) return;
-            node.textContent = text;
-            if (!code) return;
-            // 刷新瞬间轻微提示，避免盯着看才发现换码
-            node.classList.remove('is-fresh');
-            void node.offsetWidth;
-            node.classList.add('is-fresh');
+            if (code && node.textContent !== code) renderDigits(node, code);
         }).catch(function () { });
     });
 
@@ -825,14 +839,18 @@ function refresh() {
             if (account !== current) return;
             if (code !== lastCode) {
                 lastCode = code;
-                renderDigits(code);
+                renderDigits(el('codeValue'), code);
                 el('codePanel').classList.remove('empty');
-                el('codeNote').textContent = t('code.note.live');
             }
             var btn = el('copyBtn');
             btn.disabled = false;
+            el('showQrBtn').disabled = false;
             btn.dataset.code = code;
         }).catch(function (e) {
+            if (account !== current) return;
+            lastCode = '';
+            current = null;
+            resetCodePanel();
             showError(e.message);
         });
     }
@@ -893,7 +911,7 @@ function copyText(text) {
 // 已保存账号行内的复制按钮：反馈只作用在被点的图标上
 function copySavedCode(btn, raw) {
     var text = (raw || '').replace(/\s/g, '');
-    if (!text || text.indexOf('-') !== -1) {
+    if (!/^(?:\d{6}|\d{8})$/.test(text)) {
         showToast(t('toast.codePending'), 'error');
         return;
     }
@@ -971,9 +989,10 @@ function decodeImageFile(file) {
                     return;
                 }
                 if (result && result.data) {
+                    setQrMode(false);
                     el('secretInput').value = result.data;
                     applyInput({ immediate: true });
-                    showToast(t('toast.qrOk'), 'success');
+                    if (current) showToast(t('toast.qrOk'), 'success');
                 } else {
                     showError(t('err.qrNotFound'));
                 }
@@ -999,6 +1018,7 @@ el('fileInput').addEventListener('change', function () {
 });
 
 window.addEventListener('paste', function (e) {
+    if (el('tool').hidden || qrDialog.open || document.body.classList.contains('modal-open')) return;
     var items = e.clipboardData && e.clipboardData.items;
     if (!items) return;
     for (var i = 0; i < items.length; i++) {
@@ -1037,6 +1057,75 @@ function accountOtpauth(account) {
     if (issuer) params.push('issuer=' + encodeURIComponent(issuer));
     return 'otpauth://totp/' + path + '?' + params.join('&');
 }
+
+// 仅在用户打开弹窗时编码，保留四个模块的白边供扫描器定位。
+var qrDialog = el('accountQr');
+var qrSource = null;
+function drawAccountQr(canvas, account) {
+    var qr = qrcode(0, 'M');
+    qr.addData(accountOtpauth(account));
+    qr.make();
+    var scale = 6;
+    canvas.width = canvas.height = (qr.getModuleCount() + 8) * scale;
+    var ctx = canvas.getContext('2d');
+    ctx.fillStyle = 'white';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.translate(4 * scale, 4 * scale);
+    qr.renderTo2dContext(ctx, scale);
+}
+
+function refreshAccountQr() {
+    if (!qrSource || !qrDialog.open) return;
+    var canvas = el('qrCanvas');
+    // otpauth 用半角冒号分隔平台和账号，名称内的冒号改用全角。
+    var issuer = el('qrIssuer').value.trim().replace(/:/g, '：');
+    var label = el('qrAccount').value.trim().replace(/:/g, '：');
+    try {
+        drawAccountQr(canvas, Object.assign({}, qrSource, { issuer: issuer, label: label }));
+        canvas.hidden = false;
+        el('qrError').hidden = true;
+    } catch (err) {
+        canvas.width = 0;
+        canvas.hidden = true;
+        el('qrError').hidden = false;
+    }
+}
+
+function showAccountQr(account, names) {
+    if (!account || qrDialog.open) return;
+    qrSource = account;
+    names = names || account;
+    var name = (names.customName || '').trim() || rawLabel(names);
+    // 部分验证器主要显示 issuer。没有原平台时用非邮箱的本地名称补充。
+    el('qrIssuer').value = names.issuer || (name.includes('@') ? '' : name);
+    el('qrAccount').value = name;
+    qrDialog.showModal();
+    refreshAccountQr();
+}
+
+function clearAccountQr() {
+    qrSource = null;
+    el('qrCanvas').width = 0;
+    el('qrAccount').value = '';
+    el('qrIssuer').value = '';
+}
+
+el('qrIssuer').addEventListener('input', refreshAccountQr);
+el('qrAccount').addEventListener('input', refreshAccountQr);
+el('showQrBtn').addEventListener('click', function () {
+    if (!current) return;
+    showAccountQr(current, findSaved(current));
+});
+qrDialog.addEventListener('close', clearAccountQr);
+qrDialog.addEventListener('click', function (event) {
+    if (event.target !== qrDialog) return;
+    var rect = qrDialog.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX > rect.right ||
+        event.clientY < rect.top || event.clientY > rect.bottom) qrDialog.close();
+});
+window.addEventListener('pagehide', function () {
+    if (qrDialog.open) qrDialog.close();
+});
 
 function downloadFile(filename, text, mime) {
     try {
@@ -1299,7 +1388,7 @@ function closeImportDialog() {
     document.body.classList.remove('modal-open');
     importState = null;
     el('importFileInput').value = '';
-    el('exportBtn').focus();
+    el('importBtn').focus();
 }
 
 // ============================================
@@ -1540,11 +1629,7 @@ el('secretInput').addEventListener('blur', function () {
 el('inputClear').addEventListener('click', function () {
     var input = el('secretInput');
     input.value = '';
-    this.hidden = true;
-    clearError();
-    current = null;
-    lastCode = '';
-    resetCodePanel();
+    applyInput();
     input.focus();
 });
 
@@ -1572,15 +1657,8 @@ exportMenuEl.addEventListener('click', function (e) {
 Array.prototype.forEach.call(exportMenuEl.querySelectorAll('.export-item'), function (item) {
     item.addEventListener('click', function () {
         var format = item.dataset.format;
-        var action = item.dataset.action;
         closeExportMenu();
         exportBtnEl.focus();
-
-        if (action === 'import') {
-            el('importFileInput').value = '';
-            el('importFileInput').click();
-            return;
-        }
 
         if (!savedAccounts.length) {
             showToast(t('toast.noExport'), 'error');
@@ -1708,43 +1786,97 @@ document.addEventListener('keydown', function (e) {
 });
 
 // ============================================
-// 顶部快捷锚点：滚动时高亮当前区块
-// ============================================
-(function () {
-    var links = document.querySelectorAll('.top-nav a[href^="#"]');
-    if (!links.length || !('IntersectionObserver' in window)) return;
-
-    var linkMap = {};
-    Array.prototype.forEach.call(links, function (link) {
-        var id = link.getAttribute('href').slice(1);
-        var target = document.getElementById(id);
-        if (target) linkMap[id] = link;
+// 工具与帮助页面共用侧栏，保留输入和倒计时状态。
+function showPage() {
+    if (qrDialog.open) qrDialog.close();
+    var id = location.hash.slice(1);
+    if (id !== 'intro' && id !== 'faq') id = 'tool';
+    ['tool', 'intro', 'faq'].forEach(function (page) {
+        el(page).hidden = page !== id;
     });
+    el('docLinks').hidden = id === 'tool';
+    document.querySelectorAll('.top-nav a').forEach(function (link) {
+        if (link.hash === '#' + id) link.setAttribute('aria-current', 'page');
+        else link.removeAttribute('aria-current');
+    });
+    window.scrollTo({ top: 0, behavior: 'instant' });
+}
+window.addEventListener('hashchange', showPage);
+showPage();
 
-    function setActive(id) {
-        Array.prototype.forEach.call(links, function (link) {
-            var on = link.getAttribute('href') === '#' + id;
-            link.classList.toggle('is-active', on);
-            if (on) {
-                link.setAttribute('aria-current', 'true');
-            } else {
-                link.removeAttribute('aria-current');
+// 搜索时展开命中的答案，清空后恢复搜索前的展开状态。
+var faqSearch = el('faqSearch');
+function filterFaq() {
+    var words = faqSearch.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    var anyMatch = false;
+    document.querySelectorAll('.faq-group').forEach(function (group) {
+        var category = group.querySelector('h3').textContent;
+        var groupMatch = false;
+        group.querySelectorAll('details').forEach(function (item) {
+            var text = (category + ' ' + item.textContent).toLowerCase();
+            item.hidden = !words.every(function (word) { return text.includes(word); });
+            if (!item.hidden) groupMatch = true;
+            if (words.length) {
+                if (!item.hasAttribute('data-was-open')) item.dataset.wasOpen = String(item.open);
+                item.open = !item.hidden;
+            } else if (item.hasAttribute('data-was-open')) {
+                item.open = item.dataset.wasOpen === 'true';
+                delete item.dataset.wasOpen;
             }
         });
-    }
-
-    var observer = new IntersectionObserver(function (entries) {
-        entries.forEach(function (entry) {
-            if (!entry.isIntersecting) return;
-            if (!linkMap[entry.target.id]) return;
-            setActive(entry.target.id);
-        });
-    }, { rootMargin: '-18% 0px -62% 0px', threshold: 0 });
-
-    Object.keys(linkMap).forEach(function (id) {
-        observer.observe(document.getElementById(id));
+        group.hidden = !groupMatch;
+        if (groupMatch) anyMatch = true;
     });
-})();
+    el('faqEmpty').hidden = anyMatch;
+}
+faqSearch.addEventListener('input', filterFaq);
+document.addEventListener('langchange', filterFaq);
+el('faqReset').addEventListener('click', function () {
+    faqSearch.value = '';
+    filterFaq();
+    faqSearch.focus();
+});
+
+function setQrMode(qr) {
+    el('textField').hidden = qr;
+    el('textMode').setAttribute('aria-pressed', String(!qr));
+    el('qrMode').setAttribute('aria-pressed', String(qr));
+    clearError();
+}
+
+el('textMode').onclick = function () {
+    setQrMode(false);
+    el('secretInput').focus();
+};
+el('qrMode').onclick = function () {
+    setQrMode(true);
+    el('uploadBtn').focus();
+};
+el('pasteBtn').onclick = async function () {
+    var input = el('secretInput');
+    input.focus();
+    try {
+        input.value = await navigator.clipboard.readText();
+        applyInput({ immediate: true });
+    } catch (e) {
+        showToast(t('ui.pasteError'), 'error');
+    }
+};
+el('importBtn').onclick = function () {
+    el('importFileInput').value = '';
+    el('importFileInput').click();
+};
+
+function closeAccountMenu(event) {
+    var open = document.querySelector('.saved-actions details[open]');
+    if (!open || (event.type === 'click' && open.contains(event.target))) return;
+    open.open = false;
+    if (event.key === 'Escape') open.querySelector('summary').focus();
+}
+document.addEventListener('click', closeAccountMenu);
+document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape') closeAccountMenu(event);
+});
 
 // ============================================
 // 初始化
@@ -1754,13 +1886,21 @@ el('currentYear').textContent = new Date().getFullYear();
 loadSettings();
 loadSaved();
 renderSavedList();
-renderDigits(null);
-renderParsed(DEFAULT_PARAMS);
-// 空闲态的两处说明文字由脚本负责，否则会停留在 HTML 里的中文
-el('codeMeta').textContent = t('code.meta', { n: DEFAULT_PARAMS.period });
-el('codeNote').textContent = t('code.note.empty');
-setInterval(refresh, 1000);
-refresh();
+resetCodePanel();
+// 对齐系统整秒；后台标签页恢复时立即重新读取时钟。
+var refreshTimer;
+function tick() {
+    clearTimeout(refreshTimer);
+    refresh();
+    refreshTimer = setTimeout(tick, 1000 - Date.now() % 1000);
+}
+document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) tick();
+});
+window.addEventListener('pageshow', function (event) {
+    if (event.persisted) tick();
+});
+tick();
 
 // 切换语言后，脚本渲染出来的内容需要按新语言重绘；
 // HTML 里带 data-i18n 的静态文案由 i18n.js 自己处理。
@@ -1768,15 +1908,13 @@ document.addEventListener('langchange', function () {
     // 正在重命名时保留输入框，避免刚输入的名称被重绘丢掉
     if (editingIndex === -1) renderSavedList();
     updateOwner();
-    renderParsed(current || DEFAULT_PARAMS);
+    if (!current) resetCodePanel();
     updateRowTimers(Date.now());
 
     var copyLabelNode = el('copyLabel');
     if (copyLabelNode) copyLabelNode.textContent = t('copy.label');
 
-    var period = current ? normalizePeriod(current.period) : DEFAULT_PARAMS.period;
-    el('codeMeta').textContent = t('code.meta', { n: period });
-    el('codeNote').textContent = current ? t('code.note.live') : t('code.note.empty');
+    if (current) el('codeMeta').textContent = t('code.meta', { n: normalizePeriod(current.period) });
 
     var importModal = el('importModal');
     if (importState && importModal && !importModal.hidden) updateImportFooter();
@@ -1820,8 +1958,11 @@ document.addEventListener('langchange', function () {
         window.scrollTo({ top: 0, left: 0, behavior: reduce ? 'auto' : 'smooth' });
 
         // 把焦点交还页面标题，键盘与读屏用户能知道已经回到顶部
-        var title = document.querySelector('.hero .title');
-        if (title) title.focus({ preventScroll: true });
+        var title = document.querySelector('#tool:not([hidden]) h1, .doc:not([hidden]) h2');
+        if (title) {
+            title.tabIndex = -1;
+            title.focus({ preventScroll: true });
+        }
         sync();
     });
 
